@@ -185,15 +185,24 @@ Panel {
     // The banner already says it while the flyout is open; a desktop
     // notification is only for errors that happen out of sight.
     if (!root.opened) {
-      var body = info.hint !== "" ? info.title + "\n" + info.hint : info.title
-      if (errorReport !== "") body += "\nOpen Omaspot to copy the log."
-      notifyProc.command = ["notify-send", "--expire-time=15000", "--urgency=normal", "--app-name=Omaspot", "Omaspot", body]
-      notifyProc.running = true
+      // A playful headline as the card's title, the practical hint as its body.
+      var notice = Model.funNotice(info.title, info.hint, errorReport !== "")
+      root.notify(notice.summary, notice.body, "\u{f0028}", 15000, "normal")
     }
     // An error with a log stays until dismissed or the next action, so it is
     // still there to copy when the panel is opened later in this session.
     if (errorReport !== "") errorTimer.stop()
     else errorTimer.restart()
+  }
+
+  // Omarchy's notifications draw the omarchy-glyph hint, tinted by the theme,
+  // in the icon slot; without it the card falls back to the letter "O".
+  // The spot (a dot in a ring) matches the bar mark; errors take the same
+  // alert glyph as the flyout's error banner.
+  function notify(summary, body, glyph, expireMs, urgency) {
+    notifyProc.command = ["notify-send", "--expire-time=" + expireMs, "--urgency=" + urgency,
+      "--app-name=Omaspot", "--hint=string:omarchy-glyph:" + glyph, summary, body]
+    notifyProc.running = true
   }
 
   function clearError() {
@@ -307,10 +316,8 @@ Panel {
       startPending = false
       if (announceStart) {
         announceStart = false
-        notifyProc.command = ["notify-send", "--expire-time=6000", "--urgency=low", "--app-name=Omaspot",
-          "Hotspot is on", "Broadcasting " + ssid + " on " + bandLabel
-            + (liveChannel !== "" ? " · channel " + liveChannel : "")]
-        notifyProc.running = true
+        var started = Model.funStarted(ssid, bandLabel, liveChannel)
+        root.notify(started.summary, started.body, "\u{f043e}", 6000, "low")
       }
       saveState()
       scheduleQr()

@@ -74,6 +74,112 @@ function parseError(raw) {
   }
 }
 
+// Desktop notifications speak in Omaspot's own voice. Each known error gets a
+// playful headline that still says what went wrong, and a playful body that
+// keeps the useful part (the fix, the command, the interface name). Bodies
+// stay within about two lines, which is all a notification card shows. The
+// flyout's banner keeps the plain wording.
+//
+// Each entry: [pattern on the plain title, headline, body]. A body may be a
+// function of (hint, title) for errors whose hint carries specifics.
+var FUN_NOTICES = [
+  [/network address/i, "Someone stole Omaspot's parking spot",
+    "Probably an old hotspot that never went home. Copy log in Omaspot names the culprit."],
+  [/interface is blocking|card is still held/i, "Your Wi-Fi card is haunted",
+    function(hint) {
+      var m = /sudo iw dev (\S+) del/.exec(hint)
+      return "A leftover hotspot is still possessing it. Exorcise it with: sudo iw dev "
+        + (m ? m[1] : "apN") + " del"
+    }],
+  [/still running in the background/i, "There's a ghost in the machine",
+    function(hint) {
+      var m = /sudo kill ([0-9 ]+)/.exec(hint)
+      return "An old hotspot is still haunting the background. Banish it with: sudo kill "
+        + (m ? m[1].trim() : "<pid>")
+    }],
+  [/could not be shut down/i, "The old hotspot won't leave the party",
+    "It stopped working but is still hogging the dance floor. Try again in a few seconds."],
+  [/can't host a hotspot/i, "This Wi-Fi card has stage fright",
+    "Its driver never learned access point mode. Some cards just aren't party people."],
+  [/busy on another channel/i, "Your Wi-Fi is on the wrong station",
+    "It only hosts on the channel it's already chatting on. Set the channel to Auto."],
+  [/channel isn't allowed/i, "That channel is a no-fly zone",
+    "Local radio rules say no. Set the channel to Auto, or try 2.4 GHz."],
+  [/radio refused/i, "The Wi-Fi radio gave a hard no",
+    "Wi-Fi might be off, or rfkill is sitting on it. Turn Wi-Fi on, or try 2.4 GHz."],
+  [/can't share the Wi-Fi it runs on/i, "Omaspot can't share the branch it's on",
+    "It can't pass along the Wi-Fi it's beaming on. Pick another internet source, like Ethernet."],
+  [/internet source isn't available|no active upstream/i, "Nothing to share but good vibes",
+    "There's no internet connection to pass around. Get online first, then try again."],
+  [/adapter not found|no wi-fi interface/i, "Your Wi-Fi adapter has left the building",
+    "It's not answering roll call. Is Wi-Fi switched on, and is the adapter plugged in?"],
+  [/operation is still running/i, "Easy there, one thing at a time",
+    "Another hotspot job is still mid-juggle. Wait a few seconds and try again."],
+  [/start is already in progress/i, "Hold your horses, Omaspot is waking up",
+    "It's already stretching and yawning. Give it a moment."],
+  [/already running/i, "Omaspot is already the life of the party",
+    "A hotspot is already running. One is plenty; two would just argue."],
+  [/went to sleep/i, "Omaspot took a nap with your laptop",
+    "Hotspots don't survive suspend. Flip it back on and your devices will find their way home."],
+  [/lost its wi-fi link/i, "Omaspot lost the plot (and the signal)",
+    "The Wi-Fi radio went quiet and stayed quiet. Flip the hotspot back on."],
+  [/stopped unexpectedly/i, "Omaspot fainted out of nowhere",
+    "No warning, no goodbye. Flip it back on and see if it sticks."],
+  [/exited before becoming active/i, "Omaspot tripped over its own antenna",
+    "It made it to the front door, then went back to bed. Try again?"],
+  [/couldn't start|could not start the hotspot/i, "Omaspot refuses to get out of bed",
+    "It hit snooze on the hotspot. Open Omaspot for the details."],
+  [/permission was denied|authorization was cancelled/i, "No password, no party",
+    "The password prompt got the cold shoulder, so the hotspot stayed home."],
+  [/did not stop|could not stop|could not request hotspot shutdown/i, "Omaspot won't go to bed",
+    "It's having way too much fun. Give it a moment, then try again."],
+  [/^hotspot stopped$/i, "Omaspot clocked out early",
+    "The hotspot stopped. Flip it back on whenever the crowd wants Wi-Fi again."],
+  [/QR code/i, "The QR code came out as modern art",
+    "Couldn't draw the join code. Turn the hotspot off and on to redraw it."],
+  [/restrict access to omaspot settings/i, "Omaspot couldn't lock its diary",
+    "The settings file (security key included) couldn't be made private to you."],
+  [/refusing to (touch|stop)/i, "Omaspot smells something fishy in /tmp",
+    "A stranger owns its folder there. Clear it with: sudo rm -rf /tmp/create_ap.common.conf"]
+]
+
+function funNotice(title, hint, hasLog) {
+  var plainTitle = String(title || "").trim()
+  var plainHint = String(hint || "").trim()
+  var summary = ""
+  var body = ""
+  var missing = /^(\S+) is missing$/.exec(plainTitle) || /^Omaspot still needs (.+)$/.exec(plainTitle)
+  if (missing) {
+    summary = "Omaspot forgot to pack " + missing[1]
+    body = "Can't leave the house without it. Pack it with: yay -S --needed " + missing[1]
+  }
+  for (var i = 0; summary === "" && i < FUN_NOTICES.length; i++) {
+    var entry = FUN_NOTICES[i]
+    if (!entry[0].test(plainTitle)) continue
+    summary = entry[1]
+    body = typeof entry[2] === "function" ? entry[2](plainHint, plainTitle) : entry[2]
+  }
+  if (summary === "") {
+    // Unknown error: a fun opener, then the plain facts.
+    summary = "Omaspot stubbed its toe"
+    body = plainHint !== "" ? plainTitle + "\n" + plainHint : plainTitle
+  }
+  // A report was kept: point at it when that still fits on the card's two
+  // lines. The flyout shows the Copy log button either way.
+  var logNote = " (Copy log has the juicy details.)"
+  if (hasLog && !/copy log/i.test(body) && body.length + logNote.length <= 92) body += logNote
+  return { summary: summary, body: body }
+}
+
+// The "it worked" notice for a quick start from the bar.
+function funStarted(ssid, bandLabel, channel) {
+  return {
+    summary: "Omaspot is live and beaming",
+    body: (ssid || "Omaspot") + " is up on " + bandLabel
+      + (channel ? ", channel " + channel : "") + ". Bring your friends, the Wi-Fi's on you."
+  }
+}
+
 function parseInterfaces(raw) {
   var lines = String(raw || "").split(/\r?\n/)
   var result = []
@@ -239,6 +345,8 @@ if (typeof module !== "undefined") {
     parseState: parseState,
     parseStatus: parseStatus,
     parseError: parseError,
+    funNotice: funNotice,
+    funStarted: funStarted,
     parseInterfaces: parseInterfaces,
     parseClients: parseClients,
     parseDoctor: parseDoctor,
