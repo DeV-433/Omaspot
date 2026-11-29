@@ -42,6 +42,11 @@ Panel {
   property bool startExited: false
   property bool startOutDone: false
   property bool startErrDone: false
+  // Same for a stop: its exit and its stderr arrive in no fixed order.
+  property string stopStderr: ""
+  property int stopExitCode: 0
+  property bool stopExited: false
+  property bool stopErrDone: false
   // The one error the card shows, most immediate first, already split into
   // title / hint / whether a full log can be copied.
   readonly property string activeError: errorMessage !== "" ? errorMessage : statusError
@@ -175,10 +180,14 @@ Panel {
     errorMessage = clean
     errorReport = String(report || "").trim()
     logCopied = false
-    var body = info.hint !== "" ? info.title + "\n" + info.hint : info.title
-    if (errorReport !== "") body += "\nOpen Omaspot to copy the log."
-    notifyProc.command = ["notify-send", "--expire-time=15000", "--urgency=normal", "--app-name=Omaspot", "Omaspot", body]
-    notifyProc.running = true
+    // The banner already says it while the flyout is open; a desktop
+    // notification is only for errors that happen out of sight.
+    if (!root.opened) {
+      var body = info.hint !== "" ? info.title + "\n" + info.hint : info.title
+      if (errorReport !== "") body += "\nOpen Omaspot to copy the log."
+      notifyProc.command = ["notify-send", "--expire-time=15000", "--urgency=normal", "--app-name=Omaspot", "Omaspot", body]
+      notifyProc.running = true
+    }
     // An error with a log stays until dismissed or the next action, so it is
     // still there to copy when the panel is opened later in this session.
     if (errorReport !== "") errorTimer.stop()
@@ -209,6 +218,18 @@ Panel {
     showError(startStderr !== "" ? startStderr
       : startExitCode === 126 ? "Polkit authorization was cancelled" : "Could not start the hotspot",
       startReport)
+  }
+
+  function finishStop(force) {
+    if (!stopExited) return
+    if (!force && !stopErrDone) return
+    stopExited = false
+    stopFinishTimer.stop()
+    // A stop that succeeded may still print a note (nothing to stop, a
+    // recycled pid); only a failed one is worth showing.
+    if (stopExitCode !== 0)
+      showError(stopStderr !== "" ? stopStderr
+        : stopExitCode === 126 ? "Polkit authorization was cancelled" : "Could not stop the hotspot")
   }
 
   function refreshStatus() {
@@ -270,6 +291,10 @@ Panel {
     var result = Model.parseStatus(raw)
     var previous = status
     if (startPending && result.state === "inactive") return
+    // A poll that lands while a stop is still tearing the hotspot down sees it
+    // running. Taking that as "active" would make the finished stop look like
+    // the hotspot dying on its own.
+    if (status === "stopping" && stopProc.running && result.state === "active") return
     status = result.state
     // Sent only on the poll that noticed the hotspot went away.
     if (result.reason !== "") showError(result.reason, result.report)
@@ -345,6 +370,9 @@ Panel {
 
   function stopHotspot() {
     clearError()
+    stopStderr = ""
+    stopExited = false
+    stopErrDone = false
     status = "stopping"
     saveState()
     // The backend knows the running create_ap pid, so "auto" still stops a
@@ -661,13 +689,18 @@ Panel {
     stdout: StdioCollector { waitForEnd: true }
     stderr: StdioCollector {
       waitForEnd: true
-      onStreamFinished: if (text && String(text).trim() !== "") root.errorMessage = String(text).trim()
+      onStreamFinished: {
+        root.stopStderr = String(text || "").trim()
+        root.stopErrDone = true
+        root.finishStop(false)
+      }
     }
     onExited: function(code) {
-      if (code !== 0) {
-        root.status = "active"
-        root.showError(root.errorMessage || (code === 126 ? "Polkit authorization was cancelled" : "Could not stop the hotspot"))
-      }
+      if (code !== 0) root.status = "active"
+      root.stopExitCode = code
+      root.stopExited = true
+      root.finishStop(false)
+      if (root.stopExited) stopFinishTimer.restart()
       root.refreshStatus()
     }
   }
@@ -753,6 +786,7 @@ Panel {
   Timer { id: errorTimer; interval: 8000; repeat: false; onTriggered: root.clearError() }
   Timer { id: logCopiedTimer; interval: 1800; repeat: false; onTriggered: root.logCopied = false }
   Timer { id: startFinishTimer; interval: 1500; repeat: false; onTriggered: root.finishStart(true) }
+  Timer { id: stopFinishTimer; interval: 1500; repeat: false; onTriggered: root.finishStop(true) }
 
   Component.onCompleted: {
     injectBar()
@@ -810,7 +844,6 @@ Panel {
             : root.busy ? "busy" : "off"
           clients: root.connectedCount
           ink: root.hotspotActive || root.busy ? Commons.Color.accent : root.foreground
-          backdrop: Commons.Color.popups.background
           opacity: root.hotspotActive || root.busy ? 1.0 : 0.55
         }
 
@@ -895,7 +928,9 @@ Panel {
 
           Text {
             width: parent.width
-            text: "Install the required package to enable the hotspot:"
+            text: root.missingBlocking.length === 1
+              ? "Install the required package to enable the hotspot:"
+              : "Install the required packages to enable the hotspot:"
             color: root.foreground
             wrapMode: Text.Wrap
             font.family: root.bar ? root.bar.fontFamily : Style.font.family
@@ -1294,7 +1329,7 @@ Panel {
           boundsBehavior: Flickable.StopAtBounds
           interactive: contentHeight > height
           // Keep the newest row in view as entries arrive while the list scrolls.
-          onCountChanged: if (count > 0 && contentHeight > height) positionViewAtPosition(0, ListView.Beginning)
+          onCountChanged: if (count > 0 && contentHeight > height) positionViewAtBeginning()
 
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -1502,6 +1537,21 @@ Panel {
           validator: IntValidator { bottom: 1; top: 165 }
           Keys.onPressed: function(event) { root.handleFieldKey(channelField, event) }
         }
+      }
+
+      // On Auto the backend follows the band of the Wi-Fi network being
+      // shared, which can differ from the band selected above.
+      Text {
+        visible: !root.depsBlocked && root.channelMode === "auto"
+        opacity: root.settingsOpacity
+        x: root.settingsLabelWidth + Style.space(10)
+        width: parent.width - x
+        textFormat: Text.PlainText
+        text: "On Auto, a hotspot sharing Wi-Fi uses that network's band and channel."
+        color: Commons.Color.muted
+        wrapMode: Text.Wrap
+        font.family: Style.font.family
+        font.pixelSize: root.fontCaption
       }
 
       Row {

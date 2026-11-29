@@ -154,7 +154,9 @@ function parseClients(raw) {
     seen[mac] = true
 
     if (ip !== "*" && !/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip)) ip = "*"
-    if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) name = mac
+    // No usable name (common with phones that hide their real address): label
+    // it by the end of its MAC rather than showing the whole address.
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) name = "Device " + mac.slice(-5).toUpperCase()
 
     result.push({ mac: mac, ip: ip, name: name, connected: state === "connected" })
   }
@@ -197,12 +199,21 @@ function validChannelForBand(band, value) {
   return false
 }
 
+// Wi-Fi limits the network name to 32 bytes, not characters, so an accent or
+// an emoji costs more than one.
+function utf8Length(text) {
+  return unescape(encodeURIComponent(String(text || ""))).length
+}
+
 function validate(state) {
   var errors = []
-  if (!state.ssid || state.ssid.length < 1 || state.ssid.length > 32)
-    errors.push("Hotspot name must be 1–32 characters")
+  if (!state.ssid || state.ssid.length < 1 || utf8Length(state.ssid) > 32)
+    errors.push("Hotspot name must be 1–32 characters (emoji and accents count double or more)")
   if (!state.password || state.password.length < 8 || state.password.length > 63)
     errors.push("Security key must be 8–63 characters")
+  // A WPA passphrase is printable ASCII only; hostapd rejects anything else.
+  else if (!/^[\x20-\x7e]+$/.test(state.password))
+    errors.push("Security key can only use plain letters, digits and symbols (no emoji or accents)")
   if (state.channelMode === "manual" && !validChannelForBand(state.band, state.channel))
     errors.push("Choose a valid Wi-Fi channel for the selected band")
   return errors
@@ -235,6 +246,7 @@ if (typeof module !== "undefined") {
     qrRuns: qrRuns,
     validChannelForBand: validChannelForBand,
     validate: validate,
+    utf8Length: utf8Length,
     replaceTextRange: replaceTextRange
   }
 }

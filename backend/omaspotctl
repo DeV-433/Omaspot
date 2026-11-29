@@ -836,9 +836,14 @@ start_create_ap() {
   [ -n "$wifi" ] || die "No Wi-Fi interface was detected"
   [ -n "$upstream" ] || die "No upstream interface was selected"
   [ -n "$ssid" ] || die "Hotspot name is empty"
-  [ "${#ssid}" -le 32 ] || die "Hotspot name is longer than 32 characters"
+  # Wi-Fi counts the name in bytes, so measure bytes, not characters.
+  [ "$(printf '%s' "$ssid" | wc -c)" -le 32 ] || die "Hotspot name is longer than 32 bytes"
   [ "${#password}" -ge 8 ] || die "Security key must be at least 8 characters"
   [ "${#password}" -le 63 ] || die "Security key is longer than 63 characters"
+  # A WPA passphrase is printable ASCII; hostapd rejects anything else.
+  if printf '%s' "$password" | LC_ALL=C grep -q '[^ -~]'; then
+    die "Security key can only use plain letters, digits and symbols"
+  fi
   case "$band" in 2.4|5) ;; *) die "Unsupported Wi-Fi band" ;; esac
 
   # These reach a pkexec command line, so validate before interpolating rather
@@ -884,6 +889,9 @@ start_create_ap() {
   : > "$LOG_FILE"
   chmod 0600 "$LOG_FILE"
   rm -f -- "$REPORTED_FILE" 2>/dev/null || true
+  # A status poll records the instance once it is up, so a record after a
+  # failure means the hotspot ran first and then died, rather than never started.
+  clear_record
   ( umask 077; boot_id >"$LOG_BOOT_FILE" ) 2>/dev/null || true
   local my_starttime
   my_starttime="$(proc_starttime "$$")" || die "Cannot read own process start time"
@@ -959,15 +967,20 @@ start_create_ap() {
     return 0
   fi
 
-  local log_text context
+  local log_text context phase=start default_title="The hotspot couldn't start"
   log_text="$(tr -d '\000' <"$LOG_FILE" 2>/dev/null || true)"
+  if [ -n "$(record_field pid)" ]; then
+    phase=running
+    default_title="The hotspot stopped unexpectedly"
+  fi
+  clear_record
   local shown_channel=auto
   [ "$channel_mode" = manual ] && shown_channel="$channel"
-  context="start: wifi=$wifi upstream=$upstream band=$band channel=$shown_channel exit=$rc"
+  context="$phase: wifi=$wifi upstream=$upstream band=$band channel=$shown_channel exit=$rc"
   if [ "$rc" -eq 126 ] && [ -z "${log_text//[[:space:]]/}" ]; then
     printf 'omaspot: %s\n' "$(fmt_error "Permission was denied" "The authorization prompt was cancelled or refused.")" >&2
   else
-    classify_failure "$log_text" "The hotspot couldn't start"
+    classify_failure "$log_text" "$default_title"
     # The headline goes to stderr; the report to stdout, for Copy log.
     printf 'omaspot: %s\n' "$(fmt_error "$FAIL_TITLE" "$FAIL_HINT")" >&2
     print_error_report "$FAIL_TITLE" "$FAIL_HINT" "$context" "$password"
@@ -1193,7 +1206,9 @@ qr() {
   esc_ssid="$(printf '%s' "$ssid" | sed 's/\\/\\\\/g; s/;/\\;/g; s/,/\\,/g; s/:/\\:/g; s/"/\\"/g')"
   esc_password="$(printf '%s' "$password" | sed 's/\\/\\\\/g; s/;/\\;/g; s/,/\\,/g; s/:/\\:/g; s/"/\\"/g')"
   payload="WIFI:S:${esc_ssid};T:WPA;P:${esc_password};;"
-  printf '%s' "$payload" | qrencode -t ASCII -o -
+  # The panel's white tile already gives the code a quiet zone, so a 2-module
+  # margin is enough and leaves room for larger modules.
+  printf '%s' "$payload" | qrencode -t ASCII -m 2 -o -
 }
 
 # The packages a standard Omarchy installation may lack. linux-wifi-hotspot
