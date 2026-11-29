@@ -33,7 +33,7 @@ BarWidget {
           : root.clients === 1 ? "1 device joined" : root.clients + " devices joined")
     : root.status === "starting" ? "Omaspot is waking up…"
     : root.status === "stopping" ? "Omaspot is winding down…"
-    : "Omaspot is napping · click to open"
+    : "Omaspot is napping · click to open, right-click to turn on"
   readonly property string markMode: root.depsBlocked ? "blocked"
     : root.status === "active" ? "on"
     : root.status === "starting" || root.status === "stopping" ? "busy"
@@ -97,6 +97,8 @@ BarWidget {
     slotSize: Style.bar.statusSlot
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.LeftButton) root.togglePanel()
+      // Right click turns the hotspot on directly; a no-op while it is on.
+      else if (buttonCode === Qt.RightButton && panelLoader.item) panelLoader.item.quickStart()
     }
   }
 }

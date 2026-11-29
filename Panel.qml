@@ -101,6 +101,8 @@ Panel {
   property int qrSize: 0
   property bool passwordVisible: false
   property bool startPending: false
+  // Set by a quick start from the bar (right click): announce it once it is up.
+  property bool announceStart: false
   property var connectedDevices: []
   // `depsBlocked` hides the hotspot controls until create_ap is installed.
   property var missingBlocking: []
@@ -303,6 +305,13 @@ Panel {
     liveChannel = result.liveChannel
     if (previous !== status && status === "active") {
       startPending = false
+      if (announceStart) {
+        announceStart = false
+        notifyProc.command = ["notify-send", "--expire-time=6000", "--urgency=low", "--app-name=Omaspot",
+          "Hotspot is on", "Broadcasting " + ssid + " on " + bandLabel
+            + (liveChannel !== "" ? " · channel " + liveChannel : "")]
+        notifyProc.running = true
+      }
       saveState()
       scheduleQr()
       refreshClients()
@@ -379,6 +388,14 @@ Panel {
     // hotspot that was started outside the panel (e.g. from the GUI).
     stopProc.command = [backendPath, "stop", hotspotInterface !== "" ? hotspotInterface : "auto"]
     stopProc.running = true
+  }
+
+  // Right click on the bar icon: turn the hotspot on without opening the
+  // flyout. Does nothing while it is already on or on its way up or down.
+  function quickStart() {
+    if (hotspotActive || busy) return
+    startHotspot()
+    announceStart = status === "starting"
   }
 
   function toggleHotspot() {
@@ -667,6 +684,8 @@ Panel {
       write(root.password + "\n")
     }
     onExited: function(code) {
+      // A failed quick start is announced by its error, not as a success.
+      root.announceStart = false
       if (code !== 0) {
         root.startPending = false
         root.status = "inactive"
