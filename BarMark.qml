@@ -27,6 +27,9 @@ Rectangle {
   property string mode: "off"
   property int clients: 0
   property color ink: Commons.Color.foreground
+  // The flyout's copy of this mark sets this false while the flyout is
+  // closed: an invisible ripple (or breathing spot) still costs frames.
+  property bool motionEnabled: true
 
   readonly property bool animate: Style.duration(1000) > 0
   readonly property real unit: width / 24
@@ -44,7 +47,7 @@ Rectangle {
   // angle in degrees.
   property real phase: 1
   property real orbit: 0
-  readonly property bool pulsing: isOn && animate && visible
+  readonly property bool pulsing: isOn && animate && visible && motionEnabled
 
   color: "transparent"
 
@@ -121,7 +124,7 @@ Rectangle {
     color: mark.ink
 
     SequentialAnimation on scale {
-      running: mark.mode === "busy" && mark.animate && mark.visible
+      running: mark.mode === "busy" && mark.animate && mark.visible && mark.motionEnabled
       loops: Animation.Infinite
       alwaysRunToEnd: true
       NumberAnimation { from: 1; to: 0.62; duration: 560; easing.type: Easing.InOutSine }
