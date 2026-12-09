@@ -72,6 +72,17 @@ DEAD_HINT=''
 # Set by classify_failure.
 FAIL_TITLE=''
 FAIL_HINT=''
+# Cached `iw dev <iface> info` output for the discovery in progress; reset by
+# discover_instance so repeated discoveries (stop/reap wait loops) stay fresh,
+# while one discovery's AP check and channel parse share a single iw run.
+AP_INFO=''
+AP_INFO_LOADED=0
+# Set by load_record: the recorded instance, read in one pass.
+REC_PID=''
+REC_IFACE=''
+REC_STARTTIME=''
+REC_CONFDIR=''
+REC_SUSPENDS=''
 
 die() {
   printf 'omaspot: %s\n' "$*" >&2
@@ -162,12 +173,19 @@ group_or_world_writable() {
 # on purpose so --list-running works for any user, so the requirement is "not
 # writable by others" rather than "0700".
 root_owned_unwritable() {
-  local path="$1" uid
+  local path="$1" stat_out uid mode
   [ -e "$path" ] || return 1
   is_symlink "$path" && return 1
-  uid="$(stat -c '%u' -- "$path" 2>/dev/null)" || return 1
+  # Owner and mode in one stat instead of two forks; this runs several times
+  # per discovery, and discovery runs on every poll.
+  stat_out="$(stat -c '%u %a' -- "$path" 2>/dev/null)" || return 1
+  uid="${stat_out%% *}"
+  mode="${stat_out##* }"
   [ "$uid" = "0" ] || return 1
-  group_or_world_writable "$path" && return 1
+  [ -n "$mode" ] || return 1
+  [ "${#mode}" -gt 3 ] && mode="${mode: -3}"
+  [ -n "$mode" ] || return 1
+  [ $((8#$mode & 8#022)) -ne 0 ] && return 1
   return 0
 }
 
@@ -219,11 +237,29 @@ proc_starttime() {
 # every instance and cannot identify anything -- trusting comm would accept any
 # shell. The script path in argv is the stable token instead, and the process
 # must be running as root because pkexec started it.
+# The real uid from /proc/<pid>/status, read with builtins: process checks
+# run on every poll, and stat would fork for what the kernel already prints.
+pid_is_root() {
+  local line
+  [ -r "/proc/$1/status" ] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      Uid:*)
+        # shellcheck disable=SC2086
+        set -- $line
+        [ "${2:-}" = "0" ]
+        return
+        ;;
+    esac
+  done <"/proc/$1/status" 2>/dev/null
+  return 1
+}
+
 pid_is_create_ap() {
   local pid="$1" arg found=0
   valid_pid "$pid" || return 1
   [ -d "/proc/$pid" ] || return 1
-  [ "$(stat -c '%u' -- "/proc/$pid" 2>/dev/null)" = "0" ] || return 1
+  pid_is_root "$pid" || return 1
   [ -r "/proc/$pid/cmdline" ] || return 1
   while IFS= read -r -d '' arg; do
     case "${arg##*/}" in
@@ -290,6 +326,30 @@ record_field() {
   done <"$STATE_FILE"
 }
 
+# One pass over the record file fills REC_*; the per-field record_field scans
+# the file again for every field, which the per-poll paths used to pay
+# several times over.
+load_record() {
+  local line name
+  REC_PID=''
+  REC_IFACE=''
+  REC_STARTTIME=''
+  REC_CONFDIR=''
+  REC_SUSPENDS=''
+  [ -f "$STATE_FILE" ] || return 0
+  is_symlink "$STATE_FILE" && return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    name="${line%%=*}"
+    case "$name" in
+      pid) REC_PID="${line#*=}" ;;
+      wifi_iface) REC_IFACE="${line#*=}" ;;
+      starttime) REC_STARTTIME="${line#*=}" ;;
+      confdir) REC_CONFDIR="${line#*=}" ;;
+      suspends) REC_SUSPENDS="${line#*=}" ;;
+    esac
+  done <"$STATE_FILE"
+}
+
 record_instance() {
   secure_run_dir || return 0
   (
@@ -317,24 +377,34 @@ pid_not_zombie() {
 }
 
 instance_hostapd_alive() {
-  local conf="$1" p comm found=0
+  local conf="$1" p comm arg found=0
   for p in /proc/[0-9]*; do
     [ -r "$p/cmdline" ] || continue
     comm=""
     read -r comm <"$p/comm" 2>/dev/null || continue
     [ "$comm" = "hostapd" ] || continue
-    if grep -qaF "$conf/" "$p/cmdline" 2>/dev/null; then
-      found=1
-      break
-    fi
+    # hostapd takes its config path as a whole argument, so match it with
+    # builtins instead of forking grep over this file on every poll.
+    while IFS= read -r -d '' arg; do
+      case "$arg" in
+        "$conf/"*) found=1; break ;;
+      esac
+    done <"$p/cmdline" 2>/dev/null
+    [ "$found" -eq 1 ] && break
   done
   [ "$found" -eq 1 ]
 }
 
+ap_info() {
+  [ "$AP_INFO_LOADED" -eq 1 ] && return 0
+  AP_INFO_LOADED=1
+  AP_INFO="$(iw dev "$1" info 2>/dev/null)" || AP_INFO=''
+}
+
 instance_interface_is_ap() {
-  local iface="$1"
   command -v iw >/dev/null 2>&1 || return 0
-  iw dev "$iface" info 2>/dev/null | grep -q 'type[[:space:]]*AP'
+  ap_info "$1"
+  [[ $AP_INFO =~ type[[:space:]]*AP ]]
 }
 
 # Fills INST_* with an instance that passed every check, or returns non-zero
@@ -346,6 +416,8 @@ discover_instance() {
   INST_PID=''
   INST_IFACE=''
   INST_STARTTIME=''
+  AP_INFO=''
+  AP_INFO_LOADED=0
 
   for dir in /tmp/create_ap.*.conf.*; do
     trusted_conf_dir "$dir" || continue
@@ -470,12 +542,12 @@ suspend_count() {
 # The suspend count to store with the instance record: kept from the existing
 # record while it still describes the same process, otherwise the current one.
 instance_suspends() {
-  local pid="$1" starttime="$2" saved
-  if [ "$(record_field pid)" = "$pid" ] && [ "$(record_field starttime)" = "$starttime" ]; then
-    saved="$(record_field suspends)"
-    case "$saved" in
+  local pid="$1" starttime="$2"
+  load_record
+  if [ "$REC_PID" = "$pid" ] && [ "$REC_STARTTIME" = "$starttime" ]; then
+    case "$REC_SUSPENDS" in
       '' | *[!0-9]*) ;;
-      *) printf '%s' "$saved"; return 0 ;;
+      *) printf '%s' "$REC_SUSPENDS"; return 0 ;;
     esac
   fi
   suspend_count || true
@@ -497,8 +569,9 @@ instance_link_dead() {
 
   # A suspend since this instance was recorded active explains the carrier
   # loss outright; no need to wait.
-  if [ "$(record_field pid)" = "$pid" ] && [ "$(record_field starttime)" = "$starttime" ]; then
-    saved="$(record_field suspends)"
+  load_record
+  if [ "$REC_PID" = "$pid" ] && [ "$REC_STARTTIME" = "$starttime" ]; then
+    saved="$REC_SUSPENDS"
     now="$(suspend_count || true)"
     case "$saved:$now" in
       *[!0-9:]* | :* | *:) ;;
@@ -581,7 +654,15 @@ station_band() {
 # "<channel>\t<freq>", so the panel shows the real band rather than the setting.
 ap_channel() {
   command -v iw >/dev/null 2>&1 || return 0
-  iw dev "$1" info 2>/dev/null | awk '$1 == "channel" { gsub(/\(/, "", $3); printf "%s\t%d", $2, $3; exit }'
+  ap_info "$1"
+  local line word channel freq _rest
+  while IFS= read -r line; do
+    read -r word channel freq _rest <<<"$line"
+    [ "$word" = channel ] || continue
+    freq="${freq#(}"
+    printf '%s\t%d' "$channel" "$freq"
+    return 0
+  done <<<"$AP_INFO"
 }
 
 interfaces() {
@@ -729,8 +810,19 @@ running_record() {
   local log_tail
   if discover_instance; then
     if ! instance_link_dead; then
-      record_instance "$INST_PID" "$INST_IFACE" "$INST_STARTTIME" "$INST_CONF" \
-        "$(instance_suspends "$INST_PID" "$INST_STARTTIME")"
+      # Rewriting the record on every poll meant mkdir+chmod+write+rename a
+      # few times a minute for identical content. It only changes when the
+      # instance (or the suspend count it carries) does. The record is loaded
+      # here in the parent shell: instance_suspends ran in a subshell above,
+      # so the REC_* it set did not survive.
+      local suspends
+      suspends="$(instance_suspends "$INST_PID" "$INST_STARTTIME")"
+      load_record
+      if [ "$REC_PID" != "$INST_PID" ] || [ "$REC_IFACE" != "$INST_IFACE" ] ||
+        [ "$REC_STARTTIME" != "$INST_STARTTIME" ] || [ "$REC_CONFDIR" != "$INST_CONF" ] ||
+        [ "$REC_SUSPENDS" != "$suspends" ]; then
+        record_instance "$INST_PID" "$INST_IFACE" "$INST_STARTTIME" "$INST_CONF" "$suspends"
+      fi
       printf 'active\t%s\t%s\t\t\t%s\n' "$INST_IFACE" "$INST_PID" "$(ap_channel "$INST_IFACE")"
       return 0
     fi
@@ -1126,7 +1218,7 @@ clean_hostname() {
 # dnsmasq.leases is created 0644 inside the already-validated conf dir, and iw
 # reads the station table unprivileged, so nothing here needs elevation.
 clients() {
-  local dir iface leases line expiry mac ip host state key
+  local dir iface leases line expiry mac ip host state key station_line station_word _rest
   discover_instance || return 0
   dir="$INST_CONF"
   iface="$INST_IFACE"
@@ -1135,10 +1227,12 @@ clients() {
   declare -A seen_expiry=() seen_ip=() seen_host=() associated=()
 
   if command -v iw >/dev/null 2>&1; then
-    while IFS= read -r mac; do
+    while IFS= read -r station_line; do
+      read -r station_word mac _rest <<<"$station_line"
+      [ "$station_word" = Station ] || continue
       valid_mac "$mac" || continue
       associated["${mac,,}"]=1
-    done < <(iw dev "$iface" station dump 2>/dev/null | awk '$1 ~ /^Station$/ { print $2 }')
+    done < <(iw dev "$iface" station dump 2>/dev/null)
   fi
 
   if [ -r "$leases" ]; then
