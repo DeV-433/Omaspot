@@ -96,8 +96,7 @@ numbered`).
 Only currently connected devices are shown, read from the kernel's
 station table with addresses from the neighbour table. Device **names**
 come from dnsmasq leases — dnsmasq is required to see names (the flyout
-notes this by the list) — but on a stock Arch install that lease
-directory is root-only, so names are usually unavailable and devices are
+notes this by the list) — and are usually unavailable, so devices are
 labelled by MAC suffix instead.
 
 ## Troubleshooting
