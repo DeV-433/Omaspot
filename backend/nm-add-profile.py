@@ -82,6 +82,12 @@ def main():
 
         security = NM.SettingWirelessSecurity(key_mgmt="wpa-psk", psk=password)
         security.set_property("psk-flags", NM.SettingSecretFlags.NONE)
+        # Mirror create_ap's plain WPA2-PSK: no SAE-transition AKM and no
+        # PMF requirement some clients mishandle. (With PMF left at its
+        # default, NM offers SAE, which this phone tolerated at the Wi-Fi
+        # layer but the combination was never part of the known-good
+        # create_ap behaviour.)
+        security.set_property("pmf", NM.SettingWirelessSecurityPmf.DISABLE)
 
         for setting in (conn, wireless, security,
                         NM.SettingIP4Config(method="shared"),
