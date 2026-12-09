@@ -1016,6 +1016,10 @@ Panel {
         border.color: root.hairline
         border.width: Math.max(1, Style.space(1))
         visible: root.depsBlocked
+        opacity: visible ? 1 : 0
+        scale: visible ? 1 : 0.98
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
         Column {
           id: installCardInner
@@ -1078,6 +1082,7 @@ Panel {
             radius: Style.space(6)
             color: Commons.Color.popups.background
             border.color: root.installCopied ? Commons.Color.accent : Commons.Color.popups.border
+            Behavior on border.color { ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
             border.width: Math.max(1, Style.space(1))
 
             Text {
@@ -1155,6 +1160,7 @@ Panel {
           color: root.hotspotActive && root.qrReady
             ? "white"
             : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+          Behavior on color { ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
           Rectangle {
             id: qrCanvas
@@ -1166,7 +1172,9 @@ Panel {
             color: "white"
             visible: root.hotspotActive && root.qrReady
             opacity: visible ? 1 : 0
+            scale: visible ? 1 : 0.97
             Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
             // One Canvas paints every run instead of one Rectangle item per
             // run (a few hundred scene-graph items and bindings, always live
@@ -1208,6 +1216,17 @@ Panel {
               opacity: root.busy || root.hotspotActive ? 0.55 : 0.22
               font.family: Style.font.family
               font.pixelSize: Style.font.display * 1.6
+              Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+              // Breathes while the AP is coming up (or its code is still
+              // drawing), like the bar mark's busy spot; still when off.
+              SequentialAnimation on scale {
+                running: (root.busy || (root.hotspotActive && !root.qrReady))
+                  && root.opened && Style.duration(1000) > 0
+                loops: Animation.Infinite
+                alwaysRunToEnd: true
+                NumberAnimation { from: 1; to: 0.88; duration: 560; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 0.88; to: 1; duration: 560; easing.type: Easing.InOutSine }
+              }
             }
             Text {
               anchors.horizontalCenter: parent.horizontalCenter
@@ -1301,7 +1320,9 @@ Panel {
         border.width: Math.max(1, Style.space(1))
         // Entrance only: confirms the failure without jumping into place.
         opacity: visible ? 1 : 0
+        scale: visible ? 1 : 0.98
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
         Rectangle {
           id: errorStripe
@@ -1396,6 +1417,8 @@ Panel {
         width: parent.width
         spacing: Style.space(6)
         visible: !root.depsBlocked && root.hotspotActive
+        opacity: visible ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
         Row {
           spacing: Style.space(8)
@@ -1444,6 +1467,16 @@ Panel {
           interactive: contentHeight > height
           // Keep the newest row in view as entries arrive while the list scrolls.
           onCountChanged: if (count > 0 && contentHeight > height) positionViewAtBeginning()
+
+          // A joining (or leaving) device settles in instead of popping; the
+          // model is replaced wholesale, so this also softens that reset.
+          add: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.duration(180); easing.type: Easing.OutCubic }
+            NumberAnimation { property: "scale"; from: 0.97; to: 1; duration: Style.duration(180); easing.type: Easing.OutCubic }
+          }
+          displaced: Transition {
+            NumberAnimation { property: "y"; duration: Style.duration(180); easing.type: Easing.OutCubic }
+          }
 
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -1540,6 +1573,7 @@ Panel {
       Dropdown {
         visible: !root.depsBlocked
         opacity: root.settingsOpacity
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         id: upstreamDropdown
         enabled: root.opened && root.settingsEditable
         width: parent.width
@@ -1554,6 +1588,7 @@ Panel {
       Row {
         visible: !root.depsBlocked
         opacity: root.settingsOpacity
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
         spacing: Style.space(10)
         Text {
@@ -1598,6 +1633,7 @@ Panel {
       Row {
         visible: !root.depsBlocked
         opacity: root.settingsOpacity
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
         spacing: Style.space(10)
         Text {
@@ -1658,6 +1694,7 @@ Panel {
       Text {
         visible: !root.depsBlocked && root.channelMode === "auto"
         opacity: root.settingsOpacity
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         x: root.settingsLabelWidth + Style.space(10)
         width: parent.width - x
         textFormat: Text.PlainText
@@ -1671,6 +1708,7 @@ Panel {
       Row {
         visible: !root.depsBlocked
         opacity: root.settingsOpacity
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
         spacing: Style.space(10)
         Column {
