@@ -12,6 +12,7 @@ follows the Omarchy shell's theme.
 - A bar icon that shows off, starting and broadcasting at a glance, with a
   bead for each connected device
 - QR code to join and a list of connected devices while the hotspot is on
+- Optional automatic turn-off after 15 or 30 minutes with no device connected
 - Auto-detected Wi-Fi card and internet source
 - 2.4 GHz or 5 GHz, with automatic or manual channel
 - Shares a Wi-Fi connection over Wi-Fi from the same card

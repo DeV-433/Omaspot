@@ -93,6 +93,12 @@ Panel {
   property string channelMode: "auto"
   property string channel: "1"
   property string upstream: "auto"
+  // Idle auto-shutdown preset ("off", "15", "30" minutes with no device
+  // connected). Panel-side only; the backend protocol is unchanged.
+  property string idleShutdown: "off"
+  // Epoch-ms of the last clients poll that saw a connected device (the
+  // activation time until the first such poll). 0 while off or unknown.
+  property real lastDeviceSeenMs: 0
   property var upstreamOptions: [{ value: "auto", label: "Auto-detect" }]
   property bool settingsLoaded: false
   property bool qrReady: false
@@ -172,6 +178,7 @@ Panel {
     channelMode = state.channelMode
     channel = state.channel
     upstream = state.upstream
+    idleShutdown = state.idleShutdown
     settingsLoaded = true
     lastSavedText = stateText()
     if (upstreamOptions.length === 1 && upstream !== "auto")
@@ -185,7 +192,8 @@ Panel {
       band: band,
       channelMode: channelMode,
       channel: channel,
-      upstream: upstream
+      upstream: upstream,
+      idleShutdown: idleShutdown
     }, null, 2) + "\n"
   }
 
@@ -341,12 +349,18 @@ Panel {
   }
 
   function applyClients(raw) {
+    var text = String(raw || "")
+    var clients = Model.parseClients(text)
+    // Every poll that sees a connected device renews the idle deadline,
+    // even when the list itself is unchanged (see the tick's idle check).
+    for (var i = 0; i < clients.length; i++) {
+      if (clients[i].connected) { lastDeviceSeenMs = Date.now(); break }
+    }
     // An unchanged list must not reset the model: every assignment rebuilds
     // the delegates and re-runs the count bindings, open or not.
-    var text = String(raw || "")
     if (text === lastClientsRaw) return
     lastClientsRaw = text
-    connectedDevices = Model.parseClients(text)
+    connectedDevices = clients
   }
 
   function refreshAll() {
@@ -372,6 +386,8 @@ Panel {
     liveChannel = result.liveChannel
     if (previous !== status && status === "active") {
       startPending = false
+      // Idle grace runs from activation until a device actually joins.
+      lastDeviceSeenMs = Date.now()
       if (announceStart) {
         announceStart = false
         var started = Model.funStarted(ssid, bandLabel, liveChannel)
@@ -389,6 +405,7 @@ Panel {
       qrRuns = []
       qrSize = 0
       qrFor = ""
+      lastDeviceSeenMs = 0
     }
     if (status === "inactive" && (previous === "stopping" || previous === "starting")) {
       if (previous === "starting" && result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "")
@@ -462,6 +479,19 @@ Panel {
     stopProc.running = true
   }
 
+  // The idle deadline passed with nobody connected: stop through the usual
+  // path and say so once. With the flyout open the switch flipping (and the
+  // settings unlocking) is announcement enough.
+  function idleShutdownStop() {
+    if (!hotspotActive || busy || idleShutdown === "off") return
+    var minutes = idleShutdown === "30" ? 30 : 15
+    stopHotspot()
+    if (!root.opened) {
+      var notice = Model.funIdleStop(minutes)
+      root.notify(notice.summary, notice.body, "\u{f0432}", 6000, "low")
+    }
+  }
+
   // Right click on the bar icon: turn the hotspot on without opening the
   // flyout. Does nothing while it is already on or on its way up or down.
   function quickStart() {
@@ -503,6 +533,12 @@ Panel {
   function setUpstream(value) {
     if (!settingsEditable) return
     upstream = value
+    requestSaveState()
+  }
+
+  function setIdleShutdown(value) {
+    if (!settingsEditable) return
+    idleShutdown = value
     requestSaveState()
   }
 
@@ -870,6 +906,14 @@ Panel {
       root.lastStatusTickMs = now
       if (now >= root.nextStatusPollMs) root.refreshStatus()
       if (root.hotspotActive && now >= root.nextClientsPollMs) root.refreshClients()
+      // Idle auto-shutdown: nobody connected for the whole preset window.
+      // lastDeviceSeenMs is renewed by every clients poll that sees a
+      // device, and seeded at activation, so this only fires on a hotspot
+      // that has genuinely sat empty.
+      if (root.hotspotActive && !root.busy && root.idleShutdown !== "off"
+          && root.connectedCount === 0 && root.lastDeviceSeenMs > 0
+          && now - root.lastDeviceSeenMs >= (root.idleShutdown === "30" ? 30 : 15) * 60000)
+        root.idleShutdownStop()
     }
   }
   Timer { id: saveTimer; interval: 400; repeat: false; onTriggered: root.saveState() }
@@ -1718,6 +1762,59 @@ Panel {
         wrapMode: Text.Wrap
         font.family: Style.font.family
         font.pixelSize: root.fontCaption
+      }
+
+      Row {
+        visible: !root.depsBlocked
+        opacity: root.settingsOpacity
+        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        width: parent.width
+        spacing: Style.space(10)
+        Text {
+          width: root.settingsLabelWidth
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "Idle off"
+          color: root.labelColor
+          font.family: Style.font.family
+          font.pixelSize: root.fontCaption
+          font.bold: true
+        }
+        Rectangle {
+          anchors.verticalCenter: parent.verticalCenter
+          width: idleRow.implicitWidth + Style.space(6)
+          height: idleRow.implicitHeight + Style.space(6)
+          radius: Style.cornerRadius
+          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+          border.color: root.hairline
+          border.width: Math.max(1, Style.space(1))
+          Row {
+            id: idleRow
+            anchors.centerIn: parent
+            spacing: Style.space(2)
+            Button {
+              fontSize: root.fontBody
+              text: "Off"
+              enabled: root.opened && root.settingsEditable
+              selected: root.idleShutdown === "off"
+              onClicked: root.setIdleShutdown("off")
+            }
+            Button {
+              fontSize: root.fontBody
+              text: "15 min"
+              enabled: root.opened && root.settingsEditable
+              selected: root.idleShutdown === "15"
+              onClicked: root.setIdleShutdown("15")
+            }
+            Button {
+              fontSize: root.fontBody
+              text: "30 min"
+              enabled: root.opened && root.settingsEditable
+              selected: root.idleShutdown === "30"
+              onClicked: root.setIdleShutdown("30")
+            }
+          }
+        }
       }
 
       Row {

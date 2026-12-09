@@ -13,7 +13,8 @@ test("defaults are the fresh-install state", () => {
     band: "2.4",
     channelMode: "auto",
     channel: "1",
-    upstream: "auto"
+    upstream: "auto",
+    idleShutdown: "off"
   })
 })
 
@@ -24,6 +25,11 @@ test("parseState tolerates malformed input and normalizes bad values", () => {
   assert.equal(state.band, "2.4")
   assert.equal(state.channelMode, "auto")
   assert.equal(state.ssid, "Omaspot")
+  // Idle presets survive (numbers included); anything else falls back to off.
+  assert.equal(Model.parseState(JSON.stringify({ idleShutdown: "30" })).idleShutdown, "30")
+  assert.equal(Model.parseState(JSON.stringify({ idleShutdown: 15 })).idleShutdown, "15")
+  assert.equal(Model.parseState(JSON.stringify({ idleShutdown: "45" })).idleShutdown, "off")
+  assert.equal(Model.parseState("{}").idleShutdown, "off")
 })
 
 test("parseStatus reads the tab-separated status line", () => {
@@ -139,6 +145,12 @@ test("replaceTextRange applies bounded edits and rejects bad ones", () => {
   assert.equal(Model.replaceTextRange("149", 3, 3, "2", 3, true), null) // would exceed 3 chars
   assert.deepEqual(Model.replaceTextRange("14", 2, 2, "9", 3, true), { text: "149", cursor: 3 })
   assert.equal(Model.replaceTextRange("abc", 0, 0, "\n", 10, false), null)
+})
+
+test("funIdleStop explains the automatic turn-off", () => {
+  const notice = Model.funIdleStop(15)
+  assert.equal(notice.summary, "Omaspot turned itself off")
+  assert.match(notice.body, /No devices joined for 15 minutes/)
 })
 
 test("funNotice names missing packages and speaks plainly for known errors", () => {
