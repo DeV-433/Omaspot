@@ -2,9 +2,16 @@
 
 # Omaspot
 
-An Omarchy bar plugin for turning a Wi-Fi hotspot on and off without opening
-the full `linux-wifi-hotspot` GUI. It drives the same `create_ap` backend and
-follows the Omarchy shell's theme.
+An Omarchy bar plugin for turning a Wi-Fi hotspot on and off from the bar.
+It drives [NetworkManager](https://networkmanager.dev) directly — one
+user-owned AP profile, activated and deactivated like any other connection —
+and follows the Omarchy shell's theme.
+
+> **Prototype branch (`nm-backend`):** this branch replaces the `create_ap`
+> backend from `main` with a NetworkManager one behind the same panel
+> protocol. It is promoted to `main` only if it matches create_ap's speeds
+> and behaviour in on-device tests; otherwise the branch is dropped and
+> `main` stays on create_ap.
 
 ## Features
 
@@ -18,16 +25,17 @@ follows the Omarchy shell's theme.
 - Shares a Wi-Fi connection over Wi-Fi from the same card
 - Plain-language errors with a next step, and **Copy log** for a full
   diagnostic report
-- Recovers on its own from suspend, shutdown and logging out
+- The hotspot is owned by NetworkManager, so it survives shell reloads and
+  stops cleanly at logout, suspend and shutdown
 
 ## Requirements
 
-Omaspot needs
-[linux-wifi-hotspot](https://github.com/lakinduakash/linux-wifi-hotspot)
-(which provides `create_ap`), `dnsmasq` and `iptables`:
+Omaspot needs NetworkManager (already part of Omarchy), `dnsmasq` for the
+shared-mode DHCP/DNS, and `python-gobject` (the NetworkManager bindings the
+backend uses to create its profile without exposing the passphrase):
 
 ```sh
-yay -S --needed linux-wifi-hotspot dnsmasq iptables
+yay -S --needed dnsmasq python-gobject
 ```
 
 If any are missing, the panel shows the install command in place of the
@@ -64,41 +72,48 @@ Most Wi-Fi cards can only host a hotspot on the channel of the network they're
 connected to. On **Auto**, Omaspot follows that network's band and channel and
 shows the ones in use. A manual channel only works if it matches.
 
+NetworkManager's shared mode always shares through the **default route**.
+If the internet source is set to something that is not the default route,
+Omaspot refuses to start and says so, rather than sharing the wrong
+connection. Set the source to Auto in that case.
+
+### Device list
+
+Connected devices are read from the kernel's station table, with addresses
+from the neighbour table. The “recently seen” entries and device names come
+from NetworkManager's dnsmasq leases when they are readable; on a stock Arch
+install that directory is root-only, so the list may only show currently
+connected devices, without names.
+
 ## Troubleshooting
 
 ### Errors and Copy log
 
-The panel says what failed and what to try next. For failures reported by
-`create_ap`, **Copy log** puts a full diagnostic report on the clipboard, with
-the security key removed, ready to paste into an issue. The report is kept in
-memory only.
+The panel says what failed and what to try next. For start failures, **Copy
+log** puts a full diagnostic report on the clipboard — backend output, the
+hotspot profile with secrets hidden, and recent NetworkManager journal
+lines — ready to paste into an issue. The report is kept in memory only.
 
-### Password prompt after logging out
+### Logging out
 
-Logging out while the hotspot is on kills `create_ap` before it can clean up,
-leaving its `ap0` interface holding the Wi-Fi card until the next restart. The
-next start removes it, and that needs your password: Omaspot can run only
-`create_ap` as root without asking, and `create_ap` can't remove an interface
-it didn't create. The prompt says why it's asking and appears only in this
-case, never after a restart or a normal stop.
+Omaspot's profile belongs to your user, so logging out deactivates the
+hotspot (and anything still connected to it) cleanly, leaving nothing behind
+holding the Wi-Fi card. Log back in and flip the switch to start again.
 
 ## Security note
 
-`create_ap` keeps shared state in `/tmp/create_ap.common.conf`. If that folder
-exists and isn't owned by root, another local user could abuse it to make
-`create_ap` kill processes or change network settings as root. This is an
-upstream `create_ap` issue. Omaspot refuses to start or stop the hotspot while
-the folder is unsafe and shows how to clear it:
-
-```sh
-sudo rm -rf /tmp/create_ap.common.conf
-```
+Omaspot creates one NetworkManager connection profile, **Omaspot hotspot**,
+restricted to your user (`connection.permissions`). NetworkManager stores
+the passphrase in that profile's root-owned file; Omaspot itself only ever
+passes it on stdin, never on a command line. Nothing is kept in `/tmp`. To
+remove the profile entirely: `nmcli connection delete id 'Omaspot hotspot'`.
 
 ## Development
 
 ```sh
 omarchy plugin validate .
 bash -n backend/omaspotctl
+python3 -m py_compile backend/nm-add-profile.py
 backend/omaspotctl doctor   # check dependencies from a terminal
 node --test tests/model.test.js   # Model.js parsing/validation checks
 ```

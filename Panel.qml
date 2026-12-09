@@ -110,7 +110,8 @@ Panel {
   // Set by a quick start from the bar (right click): announce it once it is up.
   property bool announceStart: false
   property var connectedDevices: []
-  // `depsBlocked` hides the hotspot controls until create_ap is installed.
+  // `depsBlocked` hides the hotspot controls until the backend's
+  // dependencies (NetworkManager's tools, dnsmasq) are installed.
   property var missingBlocking: []
   property string installCommand: ""
   property bool installCopied: false
@@ -437,7 +438,7 @@ Panel {
 
   function startHotspot() {
     // Belt and braces: the toggle is hidden while deps are missing, but never
-    // let a start reach pkexec without create_ap behind it.
+    // let a start reach the backend without its dependencies behind it.
     if (depsBlocked) {
       showError("Omaspot still needs " + missingBlocking[0].package)
       return
@@ -473,8 +474,9 @@ Panel {
     stopErrDone = false
     status = "stopping"
     saveState()
-    // The backend knows the running create_ap pid, so "auto" still stops a
-    // hotspot that was started outside the panel (e.g. from the GUI).
+    // The backend deactivates its own NetworkManager profile by id, so
+    // "auto" still stops a hotspot even when the panel's cached interface
+    // name is stale.
     stopProc.command = [backendPath, "stop", hotspotInterface !== "" ? hotspotInterface : "auto"]
     stopProc.running = true
   }
@@ -810,9 +812,13 @@ Panel {
         // Never wait forever on a stream that does not report its end.
         if (root.startExited) startFinishTimer.restart()
       } else if (root.startPending) {
+        // The NetworkManager backend's start returns as soon as the AP is
+        // activated, while the hotspot stays up, so exit code 0 is success
+        // here rather than the process dying early (the create_ap holder
+        // semantics on main). Clear the pending flag and let the status
+        // poll that follows confirm "active" (or, if activation somehow
+        // did not stick, report the start as having exited).
         root.startPending = false
-        root.status = "inactive"
-        root.showError("The hotspot exited before becoming active")
       }
       root.refreshStatus()
     }
@@ -1042,7 +1048,7 @@ Panel {
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
           visible: !root.depsBlocked
-          // A hotspot cannot be started without create_ap, so do not offer it.
+          // A hotspot cannot be started without its backend, so do not offer it.
           checked: root.hotspotActive || root.status === "starting"
           busy: root.busy
           enabled: !root.busy
