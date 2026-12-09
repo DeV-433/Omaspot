@@ -943,6 +943,7 @@ Panel {
           clients: root.connectedCount
           ink: root.hotspotActive || root.busy ? Commons.Color.accent : root.foreground
           opacity: root.hotspotActive || root.busy ? 1.0 : 0.55
+          motionEnabled: root.opened
         }
 
         // Glyphs carry their own left side bearing, larger for a big bold "O"
@@ -1167,15 +1168,30 @@ Panel {
             opacity: visible ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
-            Repeater {
-              model: root.qrRuns
-              Rectangle {
-                required property var modelData
-                x: modelData.x * qrCanvas.moduleSize
-                y: modelData.y * qrCanvas.moduleSize
-                width: modelData.w * qrCanvas.moduleSize
-                height: qrCanvas.moduleSize
-                color: "#111111"
+            // One Canvas paints every run instead of one Rectangle item per
+            // run (a few hundred scene-graph items and bindings, always live
+            // while the hotspot is up). Repaints only when the runs or the
+            // module size change; the white tile behind it is the quiet zone.
+            Canvas {
+              id: qrPaint
+              anchors.fill: parent
+              property int moduleSize: qrCanvas.moduleSize
+              onPaint: {
+                var ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                if (moduleSize <= 0) return
+                ctx.fillStyle = "#111111"
+                var runs = root.qrRuns
+                for (var i = 0; i < runs.length; i++)
+                  ctx.fillRect(runs[i].x * moduleSize, runs[i].y * moduleSize,
+                               runs[i].w * moduleSize, moduleSize)
+              }
+              onModuleSizeChanged: requestPaint()
+              onWidthChanged: requestPaint()
+              onHeightChanged: requestPaint()
+              Connections {
+                target: root
+                function onQrRunsChanged() { qrPaint.requestPaint() }
               }
             }
           }
