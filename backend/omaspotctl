@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Omaspot's backend adapter (NetworkManager prototype, nm-backend branch).
+# Omaspot's backend adapter.
 #
-# Instead of driving create_ap as a held-open root process, this speaks to
-# NetworkManager over nmcli: Omaspot owns one user-owned AP profile
+# This speaks to NetworkManager over nmcli: Omaspot owns one user-owned AP profile
 # ("Omaspot hotspot", mode=ap, ipv4.method=shared) and starts/stops it like
 # any other connection. NetworkManager itself runs hostapd + dnsmasq, does
 # the NAT, and owns the AP interface lifecycle, so there is no holder
@@ -22,11 +21,11 @@
 #   start      wifi upstream band channel-mode channel; credentials
 #              (SSID, passphrase) arrive on stdin, never in argv.
 #   stop       wifi-iface-or-auto
-#   clients    mac <TAB> ip <TAB> hostname <TAB> connected|recent
+#   clients    mac <TAB> ip <TAB> hostname <TAB> connected (connected only)
 #   qr         SSID and passphrase on stdin, ASCII QR on stdout.
 #
-# `main` still carries the create_ap backend; this branch is promoted only
-# if it matches create_ap's radio speeds in on-device tests.
+# v2.0.0 final form: the create_ap backend (pre-2.0) lived on `main` up to
+# v1.7.10 and remains in git history if ever needed.
 set -u
 set -o pipefail
 
@@ -169,6 +168,9 @@ classify_failure() {
     *"dnsmasq"*"command not found"*|*"dnsmasq not found"*|*"failed to find dnsmasq"*)
       FAIL_TITLE="dnsmasq is missing"
       FAIL_HINT="It gives connected devices their addresses. Install it with: yay -S --needed dnsmasq" ;;
+    *"supplicant took too long"*|*"Hotspot network creation took too long"*|*"Failed to start AP"*)
+      FAIL_TITLE="The Wi-Fi card couldn't switch to hotspot mode"
+      FAIL_HINT="Some cards refuse to be a station and an access point at the same time through NetworkManager. Disconnect Wi-Fi on this card first (ethernet upstream works), then try again." ;;
     *"activation failed"*|*"Activation failed"*|*"connection activation"*)
       FAIL_TITLE="The hotspot couldn't start"
       FAIL_HINT="NetworkManager couldn't bring the hotspot up. Copy the log for its side of the story." ;;
@@ -294,9 +296,9 @@ status() {
     if [ ! -e "$ACTIVE_MARKER" ]; then
       secure_run_dir && ( umask 077; : >"$ACTIVE_MARKER" ) 2>/dev/null || true
     fi
-    local pid=''
-    pid="$(pgrep -x hostapd 2>/dev/null | head -n 1 || true)"
-    printf 'active\t%s\t%s\t\t\t%s\n' "$AP_IFACE" "${pid:-0}" "$(ap_channel "$AP_IFACE")"
+    # The pid field is part of the wire format but the panel ignores it
+    # (NM's AP runs inside wpa_supplicant, so there is no hostapd pid).
+    printf 'active\t%s\t0\t\t\t%s\n' "$AP_IFACE" "$(ap_channel "$AP_IFACE")"
     return 0
   fi
 
@@ -417,6 +419,21 @@ start_nm() {
   : >"$LOG_FILE" 2>/dev/null || die "Cannot write the log file: $LOG_FILE"
   chmod 0600 "$LOG_FILE" 2>/dev/null || true
   append_log "start: wifi=$wifi upstream(default route)=$default_upstream band=$band channel=$channel_arg width=$width"
+
+  # A station connection on the same card blocks NM's AP: the supplicant
+  # refuses to start AP functionality alongside STA on tested hardware
+  # and activation times out (and NM drops the station connection in
+  # the attempt anyway). Sharing *via* that station connection is
+  # therefore refused up front; with a wired upstream the station is
+  # disconnected first -- it is not the connection being shared.
+  if iw dev "$wifi" link 2>/dev/null | grep -q '^Connected to'; then
+    if [ "$default_upstream" = "$wifi" ]; then
+      die "$(fmt_error "The hotspot can't share the Wi-Fi it runs on" "NetworkManager cannot run a station and a hotspot on this card at once. Disconnect Wi-Fi, or plug in ethernet and share that instead.")"
+    fi
+    append_log "start: disconnecting station Wi-Fi on $wifi (same-card AP needs the radio free)"
+    nmcli device disconnect "$wifi" >>"$LOG_FILE" 2>&1 || true
+    sleep 1
+  fi
 
   # Replace any previous Omaspot profile wholesale: SSID, passphrase and
   # channel then always match what the panel asked for, and no secret ever
@@ -547,30 +564,22 @@ valid_ipv4() {
   done
 }
 
-# DHCP client names are chosen by whatever joins the hotspot, so they are
-# attacker-controlled text. Keep a short conservative subset and drop the rest
-# instead of forwarding it to the flyout.
-clean_hostname() {
-  local name="${1%%$'\t'}"
-  case "$name" in
-    '' | *[!A-Za-z0-9._-]*) return 1 ;;
-  esac
-  [ "${#name}" -le 64 ] || return 1
-  printf '%s' "$name"
-}
-
 # Connected devices come from the kernel station table (unprivileged);
 # addresses are enriched from the neighbour table, and names/IPs from
 # NetworkManager's dnsmasq leases when they are readable. On a stock Arch
 # install /var/lib/NetworkManager is root-only, so leases normally are
 # not, and the list degrades to connected devices only, without names.
+# Connected devices only, from the kernel station table (unprivileged),
+# with addresses enriched from the neighbour table. Device names would
+# come from NetworkManager's dnsmasq leases, but that directory is
+# root-only on a stock install, so names stay "*" (the panel labels
+# devices by MAC suffix) -- dnsmasq leases are needed to see names.
 clients() {
   find_active_ap || return 0
   local iface="$AP_IFACE"
-  local leases line expiry mac ip host state key station_line station_word _rest
-  local neigh_ip neigh_mac _junk
-
-  declare -A seen_expiry=() seen_ip=() seen_host=() associated=() neigh=()
+  local station_line station_word mac key neigh_line neigh_ip neigh_mac field_i
+  local -a neigh_words=()
+  declare -A associated=() neigh=()
 
   if command -v iw >/dev/null 2>&1; then
     while IFS= read -r station_line; do
@@ -580,13 +589,9 @@ clients() {
       associated["${mac,,}"]=1
     done < <(iw dev "$iface" station dump 2>/dev/null)
   fi
+  [ "${#associated[@]}" -eq 0 ] && return 0
 
   if command -v ip >/dev/null 2>&1; then
-    # Lines look like "192.168.12.67 lladdr aa:bb:.. REACHABLE" (IPv6 rows
-    # carry extra fields), so find the lladdr keyword and take the MAC
-    # after it, with the address as the line's first word.
-    local neigh_line field_i
-    local -a neigh_words=()
     while IFS= read -r neigh_line; do
       # shellcheck disable=SC2206
       neigh_words=($neigh_line)
@@ -605,62 +610,10 @@ clients() {
     done < <(ip neigh show dev "$iface" 2>/dev/null)
   fi
 
-  for leases in /var/lib/NetworkManager/dnsmasq-*.leases /var/lib/NetworkManager/*.leases; do
-    [ -r "$leases" ] || continue
-    # <expiry> <mac> <ip> <hostname> <client-id>; newest lease wins per mac.
-    while IFS= read -r line; do
-      read -r expiry mac ip host _ <<<"$line"
-      case "${expiry:-}" in
-        '' | *[!0-9]*) continue ;;
-      esac
-      valid_mac "${mac:-}" || continue
-      valid_ipv4 "${ip:-}" || continue
-      host="$(clean_hostname "${host:-}" || true)"
-      [ -n "$host" ] || host='*'
-      key="${mac,,}"
-      if [ -z "${seen_expiry[$key]:-}" ] || [ "$expiry" -gt "${seen_expiry[$key]}" ]; then
-        seen_expiry["$key"]="$expiry"
-        seen_ip["$key"]="$ip"
-        seen_host["$key"]="$host"
-      fi
-    done < <(head -n 500 "$leases" 2>/dev/null)
-  done
-
-  # Associated stations with no lease row still belong in the list.
-  for key in "${!associated[@]}"; do
-    [ -n "${seen_expiry[$key]:-}" ] && continue
-    seen_expiry["$key"]=0
-    seen_ip["$key"]="${neigh[$key]:-*}"
-    seen_host["$key"]='*'
-  done
-  # Neighbour enrichment for lease rows that somehow lack an address.
-  for key in "${!seen_expiry[@]}"; do
-    if [ "${seen_ip[$key]:-*}" = '*' ] && [ -n "${neigh[$key]:-}" ]; then
-      seen_ip["$key"]="${neigh[$key]}"
-    fi
-  done
-
-  [ "${#seen_expiry[@]}" -eq 0 ] && return 0
-
-  local -a rows=() ordered=()
-  for key in "${!seen_expiry[@]}"; do
-    if [ -n "${associated[$key]:-}" ]; then state=connected; else state=recent; fi
-    rows+=("${seen_expiry[$key]}"$'\t'"$key"$'\t'"${seen_ip[$key]}"$'\t'"${seen_host[$key]}"$'\t'"$state")
-  done
-
-  # Newest first, no display cap. awk rather than head so the sort never takes a
-  # SIGPIPE and leaks a shell error.
-  mapfile -t ordered < <(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k1,1nr)
-
-  local line_out
-  for line_out in "${ordered[@]}"; do
-    IFS=$'\t' read -r _ mac ip host state <<<"$line_out"
-    valid_mac "$mac" || continue
-    case "$state" in
-      connected | recent) ;;
-      *) continue ;;
-    esac
-    printf '%s\t%s\t%s\t%s\n' "$mac" "$ip" "$host" "$state"
+  local -a ordered=()
+  mapfile -t ordered < <(printf '%s\n' "${!associated[@]}" | sort)
+  for key in "${ordered[@]}"; do
+    printf '%s\t%s\t%s\t%s\n' "$key" "${neigh[$key]:-*}" '*' connected
   done
 }
 
