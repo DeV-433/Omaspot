@@ -42,6 +42,11 @@ LOG_FILE="$RUN_DIR/networkmanager.log"
 # poll tell a shutdown (say nothing) from an unexpected stop (say so), and
 # is removed on the first inactive poll.
 ACTIVE_MARKER="$RUN_DIR/was-active"
+# "<wifi-iface> <upstream-iface>" once the UFW rules for that pair have
+# been added (see ensure_firewall_rules). UFW rules persist across
+# reboots, so this marker only ever needs to be rewritten when the pair
+# changes; deleting it forces the rules to be re-added on next start.
+FIREWALL_MARKER="$RUN_DIR/firewall-rules"
 PLUGIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
 BACKEND_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 
@@ -137,6 +142,9 @@ classify_failure() {
   FAIL_TITLE="$2"
   FAIL_HINT="Copy the log to see exactly what NetworkManager reported."
   case "$text" in
+    *"firewall: ufw rule failed (exit 126)"*|*"Error executing command as another user"*|*"polkit"*|*"authorization prompt was cancelled"*)
+      FAIL_TITLE="Permission was denied"
+      FAIL_HINT="The password prompt for the one-time firewall rules was cancelled or refused. Omaspot needs it once per Wi-Fi/upstream pair so phones can reach DHCP through UFW." ;;
     *"failed to add the hotspot profile"*|*"Failed to add connection"*|*"access denied"*|*"not authorized"*|*"insufficient privileges"*)
       FAIL_TITLE="Permission was denied"
       FAIL_HINT="NetworkManager would not let Omaspot manage its hotspot profile. Try again from an unlocked desktop session." ;;
@@ -421,6 +429,11 @@ start_nm() {
     return 1
   fi
 
+  if ! ensure_firewall_rules "$wifi" "$default_upstream"; then
+    fail_start "$password" "start: firewall rules failed (wifi=$wifi upstream=$default_upstream)" "Permission was denied"
+    return 1
+  fi
+
   local out rc context
   out="$(nmcli -w 30 connection up id "$CON_ID" ifname "$wifi" 2>&1)"
   rc=$?
@@ -438,6 +451,51 @@ start_nm() {
     return 1
   fi
   [ -e "$ACTIVE_MARKER" ] || ( umask 077; : >"$ACTIVE_MARKER" ) 2>/dev/null || true
+  return 0
+}
+
+# NetworkManager's shared mode assumes a firewalld-style trusted AP
+# interface (or a default-accept input policy): it NATs and forwards in
+# its own nm-shared table but never opens INPUT for the DHCP/DNS traffic
+# to its dnsmasq. Omarchy enables UFW with default-deny incoming, which
+# silently ate exactly that traffic (the phone associated, then gave up
+# on DHCP) -- create_ap never showed this because it punched its own
+# iptables holes. Add narrow UFW rules for this AP interface out through
+# the default-route upstream instead. UFW rules persist across reboots
+# and are interface-scoped, so they are added once per pair and recorded
+# in FIREWALL_MARKER; this is the backend's one pkexec use, and polkit
+# caches the approval within the session. Left in place at stop: with
+# the AP down they match no traffic.
+ensure_firewall_rules() {
+  local wifi="$1" out_iface="$2"
+  command -v ufw >/dev/null 2>&1 || return 0
+  [ -n "$out_iface" ] || return 0
+  local want="$wifi $out_iface"
+  [ "$(read_state_line "$FIREWALL_MARKER")" = "$want" ] && return 0
+
+  local -a rules=(
+    "allow in on $wifi to any port 67 proto udp"
+    "allow in on $wifi to any port 53 proto udp"
+    "allow in on $wifi to any port 53 proto tcp"
+    "route allow in on $wifi out on $out_iface"
+  )
+  local rule rc
+  for rule in "${rules[@]}"; do
+    # shellcheck disable=SC2086
+    set -- $rule
+    local -a cmd=(/usr/bin/ufw "$@")
+    if command -v omarchy-shell >/dev/null 2>&1; then
+      timeout 2 omarchy-shell -q omarchy.polkit expect "${cmd[*]}" \
+        "Omaspot: let hotspot devices through your firewall" >/dev/null 2>&1 || true
+    fi
+    pkexec --user root "${cmd[@]}" >>"$LOG_FILE" 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      append_log "firewall: ufw rule failed (exit $rc): ${cmd[*]}"
+      return 1
+    fi
+  done
+  secure_run_dir && ( umask 077; printf '%s\n' "$want" >"$FIREWALL_MARKER" ) 2>/dev/null || true
   return 0
 }
 

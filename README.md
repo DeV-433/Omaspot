@@ -77,6 +77,18 @@ If the internet source is set to something that is not the default route,
 Omaspot refuses to start and says so, rather than sharing the wrong
 connection. Set the source to Auto in that case.
 
+### Firewall (UFW)
+
+NetworkManager's shared mode expects a firewalld-style trusted interface,
+but Omarchy enables UFW with a default-deny incoming policy — which
+silently blocks the DHCP/DNS traffic hotspot devices need (the phone
+associates, then fails to connect). The first start therefore asks for
+your password **once per Wi-Fi/upstream pair** to add narrow UFW rules
+(DHCP and DNS in on the hotspot interface, forwarding out the upstream).
+The rules persist across reboots and are left in place when the hotspot
+stops; remove them any time with `sudo ufw delete` (see `sudo ufw status
+numbered`).
+
 ### Device list
 
 Connected devices are read from the kernel's station table, with addresses
