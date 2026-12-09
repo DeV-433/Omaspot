@@ -8,7 +8,8 @@ function defaults() {
     band: "2.4",
     channelMode: "auto",
     channel: "1",
-    upstream: "auto"
+    upstream: "auto",
+    idleShutdown: "off"
   }
 }
 
@@ -18,7 +19,7 @@ function parseState(raw) {
 
   try {
     var value = JSON.parse(String(raw)) || {}
-    var keys = ["ssid", "password", "band", "channelMode", "channel", "upstream"]
+    var keys = ["ssid", "password", "band", "channelMode", "channel", "upstream", "idleShutdown"]
     for (var i = 0; i < keys.length; i++) {
       var key = keys[i]
       if (value[key] !== undefined && value[key] !== null)
@@ -30,6 +31,9 @@ function parseState(raw) {
 
   if (result.band !== "2.4" && result.band !== "5") result.band = "2.4"
   if (result.channelMode !== "auto" && result.channelMode !== "manual") result.channelMode = "auto"
+  // Idle auto-shutdown presets, in minutes with no device connected; "off" is
+  // the default and the fallback for anything unrecognized.
+  if (result.idleShutdown !== "15" && result.idleShutdown !== "30") result.idleShutdown = "off"
   if (result.ssid === "") result.ssid = "Omaspot"
   return result
 }
@@ -169,6 +173,14 @@ function funNotice(title, hint, hasLog) {
   var logNote = " (Copy log has the juicy details.)"
   if (hasLog && !/copy log/i.test(body) && body.length + logNote.length <= 92) body += logNote
   return { summary: summary, body: body }
+}
+
+// The idle auto-shutdown notice: the hotspot stopped itself, say so kindly.
+function funIdleStop(minutes) {
+  return {
+    summary: "Omaspot turned itself off",
+    body: "No devices joined for " + minutes + " minutes, so the hotspot called it a night."
+  }
 }
 
 // The "it worked" notice for a quick start from the bar.
@@ -347,6 +359,7 @@ if (typeof module !== "undefined") {
     parseError: parseError,
     funNotice: funNotice,
     funStarted: funStarted,
+    funIdleStop: funIdleStop,
     parseInterfaces: parseInterfaces,
     parseClients: parseClients,
     parseDoctor: parseDoctor,
