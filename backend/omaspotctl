@@ -404,7 +404,14 @@ start_nm() {
     2.4) band_char=bg; width=AUTO ;;
     5) band_char=a; width=80MHZ ;;
   esac
-  if [ "$channel_mode" = manual ]; then channel_arg="$channel"; else channel_arg=0; fi
+  if [ "$channel_mode" = manual ]; then
+    channel_arg="$channel"
+  else
+    channel_arg=0
+    # NM rejects an explicit channel-width together with channel 0 (auto);
+    # let the supplicant pick the width for whatever channel it lands on.
+    width=AUTO
+  fi
 
   secure_run_dir || die "Cannot create the state directory: $RUN_DIR"
   : >"$LOG_FILE" 2>/dev/null || die "Cannot write the log file: $LOG_FILE"
