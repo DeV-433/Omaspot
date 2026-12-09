@@ -7,12 +7,6 @@ It drives [NetworkManager](https://networkmanager.dev) directly — one
 user-owned AP profile, activated and deactivated like any other connection —
 and follows the Omarchy shell's theme.
 
-> **Prototype branch (`nm-backend`):** this branch replaces the `create_ap`
-> backend from `main` with a NetworkManager one behind the same panel
-> protocol. It is promoted to `main` only if it matches create_ap's speeds
-> and behaviour in on-device tests; otherwise the branch is dropped and
-> `main` stays on create_ap.
-
 ## Features
 
 - One-click hotspot toggle from the bar
@@ -22,11 +16,11 @@ and follows the Omarchy shell's theme.
 - Optional automatic turn-off after 15 or 30 minutes with no device connected
 - Auto-detected Wi-Fi card and internet source
 - 2.4 GHz or 5 GHz, with automatic or manual channel
-- Shares a Wi-Fi connection over Wi-Fi from the same card
+- Shares the default-route connection (ethernet or Wi-Fi) via NetworkManager shared mode
 - Plain-language errors with a next step, and **Copy log** for a full
   diagnostic report
 - The hotspot is owned by NetworkManager, so it survives shell reloads and
-  stops cleanly at logout, suspend and shutdown
+  stops cleanly at logout and shutdown
 
 ## Requirements
 
@@ -38,8 +32,8 @@ backend uses to create its profile without exposing the passphrase):
 yay -S --needed dnsmasq python-gobject
 ```
 
-If any are missing, the panel shows the install command in place of the
-hotspot controls. Select **Re-check** after installing; no restart is needed.
+If any are missing, starting the hotspot fails with a plain-language error
+naming the package to install.
 
 ## Install
 
@@ -68,14 +62,22 @@ plugin folder.
 
 ### Sharing Wi-Fi over Wi-Fi
 
-Most Wi-Fi cards can only host a hotspot on the channel of the network they're
-connected to. On **Auto**, Omaspot follows that network's band and channel and
-shows the ones in use. A manual channel only works if it matches.
-
 NetworkManager's shared mode always shares through the **default route**.
 If the internet source is set to something that is not the default route,
 Omaspot refuses to start and says so, rather than sharing the wrong
 connection. Set the source to Auto in that case.
+
+One hardware caveat: on some Wi-Fi cards (tested: Intel) NetworkManager
+cannot run a station and an access point on the same radio at once — its
+supplicant refuses to start the AP while a station connection exists.
+
+- Sharing the Wi-Fi connection itself (laptop on a router Wi-Fi, hotspot
+  shares it) is therefore **not supported** on such cards. Omaspot refuses
+  up front with an explanation. (`create_ap` handled this through a
+  virtual interface; NetworkManager's AP path does not on this hardware.)
+- With ethernet plugged in, Omaspot disconnects the station Wi-Fi first
+  and then starts the hotspot. Your router-Wi-Fi connection comes back
+  when the hotspot stops and Wi-Fi reconnects.
 
 ### Firewall (UFW)
 
@@ -91,11 +93,12 @@ numbered`).
 
 ### Device list
 
-Connected devices are read from the kernel's station table, with addresses
-from the neighbour table. The “recently seen” entries and device names come
-from NetworkManager's dnsmasq leases when they are readable; on a stock Arch
-install that directory is root-only, so the list may only show currently
-connected devices, without names.
+Only currently connected devices are shown, read from the kernel's
+station table with addresses from the neighbour table. Device **names**
+come from dnsmasq leases — dnsmasq is required to see names (the flyout
+notes this by the list) — but on a stock Arch install that lease
+directory is root-only, so names are usually unavailable and devices are
+labelled by MAC suffix instead.
 
 ## Troubleshooting
 
