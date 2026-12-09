@@ -87,26 +87,8 @@ function parseError(raw) {
 // Each entry: [pattern on the plain title, headline, body]. A body may be a
 // function of (hint, title) for errors whose hint carries specifics.
 var FUN_NOTICES = [
-  [/network address/i, "Someone stole Omaspot's parking spot",
-    "Probably an old hotspot that never went home. Copy log in Omaspot names the culprit."],
-  [/interface is blocking|card is still held/i, "Your Wi-Fi card is haunted",
-    function(hint) {
-      var m = /sudo iw dev (\S+) del/.exec(hint)
-      return "A leftover hotspot is still possessing it. Exorcise it with: sudo iw dev "
-        + (m ? m[1] : "apN") + " del"
-    }],
-  [/still running in the background/i, "There's a ghost in the machine",
-    function(hint) {
-      var m = /sudo kill ([0-9 ]+)/.exec(hint)
-      return "An old hotspot is still haunting the background. Banish it with: sudo kill "
-        + (m ? m[1].trim() : "<pid>")
-    }],
-  [/could not be shut down/i, "The old hotspot won't leave the party",
-    "It stopped working but is still hogging the dance floor. Try again in a few seconds."],
   [/can't host a hotspot/i, "This Wi-Fi card has stage fright",
     "Its driver never learned access point mode. Some cards just aren't party people."],
-  [/busy on another channel/i, "Your Wi-Fi is on the wrong station",
-    "It only hosts on the channel it's already chatting on. Set the channel to Auto."],
   [/channel isn't allowed/i, "That channel is a no-fly zone",
     "Local radio rules say no. Set the channel to Auto, or try 2.4 GHz."],
   [/radio refused/i, "The Wi-Fi radio gave a hard no",
@@ -117,16 +99,8 @@ var FUN_NOTICES = [
     "There's no internet connection to pass around. Get online first, then try again."],
   [/adapter not found|no wi-fi interface/i, "Your Wi-Fi adapter has left the building",
     "It's not answering roll call. Is Wi-Fi switched on, and is the adapter plugged in?"],
-  [/operation is still running/i, "Easy there, one thing at a time",
-    "Another hotspot job is still mid-juggle. Wait a few seconds and try again."],
-  [/start is already in progress/i, "Hold your horses, Omaspot is waking up",
-    "It's already stretching and yawning. Give it a moment."],
   [/already running/i, "Omaspot is already the life of the party",
     "A hotspot is already running. One is plenty; two would just argue."],
-  [/went to sleep/i, "Omaspot took a nap with your laptop",
-    "Hotspots don't survive suspend. Flip it back on and your devices will find their way home."],
-  [/lost its wi-fi link/i, "Omaspot lost the plot (and the signal)",
-    "The Wi-Fi radio went quiet and stayed quiet. Flip the hotspot back on."],
   [/stopped unexpectedly/i, "Omaspot fainted out of nowhere",
     "No warning, no goodbye. Flip it back on and see if it sticks."],
   [/exited before becoming active/i, "Omaspot tripped over its own antenna",
@@ -143,8 +117,6 @@ var FUN_NOTICES = [
     "Couldn't draw the join code. Turn the hotspot off and on to redraw it."],
   [/restrict access to omaspot settings/i, "Omaspot couldn't lock its diary",
     "The settings file (security key included) couldn't be made private to you."],
-  [/refusing to (touch|stop)/i, "Omaspot smells something fishy in /tmp",
-    "A stranger owns its folder there. Clear it with: sudo rm -rf /tmp/create_ap.common.conf"]
 ]
 
 function funNotice(title, hint, hasLog) {
@@ -152,11 +124,6 @@ function funNotice(title, hint, hasLog) {
   var plainHint = String(hint || "").trim()
   var summary = ""
   var body = ""
-  var missing = /^(\S+) is missing$/.exec(plainTitle) || /^Omaspot still needs (.+)$/.exec(plainTitle)
-  if (missing) {
-    summary = "Omaspot forgot to pack " + missing[1]
-    body = "Can't leave the house without it. Pack it with: yay -S --needed " + missing[1]
-  }
   for (var i = 0; summary === "" && i < FUN_NOTICES.length; i++) {
     var entry = FUN_NOTICES[i]
     if (!entry[0].test(plainTitle)) continue
@@ -265,7 +232,6 @@ function parseClients(raw) {
     var mac = String(fields[0] || "").trim()
     var ip = String(fields[1] || "").trim()
     var name = String(fields[2] || "").trim()
-    var state = String(fields[3] || "").trim()
 
     if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac)) continue
     if (seen[mac]) continue
@@ -276,38 +242,11 @@ function parseClients(raw) {
     // it by the end of its MAC rather than showing the whole address.
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) name = "Device " + mac.slice(-5).toUpperCase()
 
-    result.push({ mac: mac, ip: ip, name: name, connected: state === "connected" })
+    // The backend only reports currently connected devices, so every row
+    // here is connected by construction.
+    result.push({ mac: mac, ip: ip, name: name })
   }
   return result
-}
-
-// Dependency report from `omaspotctl doctor`.
-//
-// Per dependency line: state <TAB> command <TAB> package <TAB> level.
-// The current doctor reports the blocking create_ap dependency and emits a
-// validated install command only when it is missing.
-function parseDoctor(raw) {
-  var lines = String(raw || "").replace(/\r/g, "").split("\n")
-  var blocking = []
-  var install = ""
-  for (var i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === "") continue
-    var fields = lines[i].split("\t")
-    if (fields[0] === "install") {
-      // Only ever offer to copy a plain pacman invocation. The backend is
-      // trusted, but this string lands on the clipboard, so it is constrained
-      // here rather than passed through unchecked.
-      var candidate = String(fields[1] || "").trim()
-      if (/^yay -S --needed( [A-Za-z0-9._+-]+)+$/.test(candidate)) install = candidate
-      continue
-    }
-    if (fields.length < 4 || fields[0] !== "missing" || fields[3] !== "blocking") continue
-    var pkg = String(fields[2] || "").trim()
-    if (!/^[A-Za-z0-9._+-]+$/.test(pkg)) continue
-    var entry = { command: String(fields[1] || "").trim(), package: pkg }
-    blocking.push(entry)
-  }
-  return { blocking: blocking, install: install }
 }
 
 function validChannelForBand(band, value) {
@@ -362,7 +301,6 @@ if (typeof module !== "undefined") {
     funIdleStop: funIdleStop,
     parseInterfaces: parseInterfaces,
     parseClients: parseClients,
-    parseDoctor: parseDoctor,
     parseAsciiQr: parseAsciiQr,
     qrRuns: qrRuns,
     validChannelForBand: validChannelForBand,

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.devanshu.omaspot",
   "name": "Omaspot",
-  "version": "1.7.10",
+  "version": "2.0.0",
   "author": "Devanshu",
   "license": "MIT",
-  "description": "A compact Omarchy bar controller for a create_ap Wi-Fi hotspot.",
+  "description": "A compact Omarchy bar controller for a NetworkManager Wi-Fi hotspot.",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "BarWidget.qml"

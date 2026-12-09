@@ -53,13 +53,9 @@ Panel {
   readonly property var errorInfo: Model.parseError(activeError)
   readonly property string shownBand: hotspotActive && liveBand !== "" ? liveBand : band
   readonly property string bandLabel: shownBand === "5" ? "5 GHz" : "2.4 GHz"
-  readonly property int connectedCount: {
-    var n = 0
-    for (var i = 0; i < connectedDevices.length; i++) if (connectedDevices[i].connected) n++
-    return n
-  }
-  readonly property string heroMeta: depsBlocked ? "Hotspot support is not installed"
-    : status === "starting" ? "Starting…"
+  // The backend reports currently connected devices only.
+  readonly property int connectedCount: connectedDevices.length
+  readonly property string heroMeta: status === "starting" ? "Starting…"
     : status === "stopping" ? "Stopping…"
     : hotspotActive ? (connectedCount === 1 ? "On · 1 device connected" : "On · " + connectedCount + " devices connected")
     : "Off · Personal Wi-Fi hotspot"
@@ -110,10 +106,6 @@ Panel {
   // Set by a quick start from the bar (right click): announce it once it is up.
   property bool announceStart: false
   property var connectedDevices: []
-  // `depsBlocked` hides the hotspot controls until create_ap is installed.
-  property var missingBlocking: []
-  property string installCommand: ""
-  property bool installCopied: false
   property var pasteJob: null
   property var pasteTargetField: null
   property string pasteSnapshot: ""
@@ -132,7 +124,6 @@ Panel {
   // Last raw results, so an unchanged poll result never resets a model.
   property string lastClientsRaw: ""
   property string lastUpstreamOptionsJson: ""
-  property string lastDoctorJson: ""
   // The credentials the current QR code was drawn for ("ssid\0password").
   property string qrFor: ""
 
@@ -143,7 +134,6 @@ Panel {
   readonly property bool busy: status === "starting" || status === "stopping"
   readonly property bool hotspotActive: status === "active"
   readonly property bool settingsEditable: !hotspotActive && !busy
-  readonly property bool depsBlocked: missingBlocking.length > 0
   readonly property string statusLabel: status === "active" ? "Active"
     : status === "starting" ? "Starting…"
     : status === "stopping" ? "Stopping…" : "Inactive"
@@ -308,41 +298,8 @@ Panel {
     if (!interfacesProc.running) interfacesProc.running = true
   }
 
-  // Dependency check. Runs on every open so returning from a terminal after
-  // installing the package immediately reveals the working UI again.
-  function refreshDependencies() {
-    if (!dependencyProc.running) dependencyProc.running = true
-  }
-
-  function applyDependencies(raw) {
-    var report = Model.parseDoctor(raw)
-    var reportJson = JSON.stringify(report)
-    if (reportJson === lastDoctorJson) return
-    lastDoctorJson = reportJson
-    var wasBlocked = root.depsBlocked
-    missingBlocking = report.blocking
-    installCommand = report.install
-    // Refresh the rest of the panel once, the moment the gate opens. Deliberately
-    // not refreshAll(): that would re-run this same dependency check.
-    if (wasBlocked && !root.depsBlocked) {
-      installCopied = false
-      refreshStatus()
-      refreshInterfaces()
-      refreshClients()
-    }
-  }
-
-  // Copy follows the built-in panels: Util.shellQuote keeps the value a single
-  // shell argument, so the command is never re-parsed by bash.
-  function copyInstallCommand() {
-    if (!installCommand) return
-    Quickshell.execDetached(["bash", "-c", "printf %s " + Util.shellQuote(installCommand) + " | wl-copy"])
-    installCopied = true
-    copiedTimer.restart()
-  }
-
-  // Reads DHCP leases and the iw station table from the already-validated
-  // instance state, so this never needs polkit and never blocks on a prompt.
+  // Reads the iw station table (plus neighbour-table addresses), so this
+  // never needs polkit and never blocks on a prompt.
   function refreshClients() {
     nextClientsPollMs = Date.now() + clientsPollIntervalMs()
     if (root.hotspotActive && !clientsProc.running) clientsProc.running = true
@@ -353,9 +310,7 @@ Panel {
     var clients = Model.parseClients(text)
     // Every poll that sees a connected device renews the idle deadline,
     // even when the list itself is unchanged (see the tick's idle check).
-    for (var i = 0; i < clients.length; i++) {
-      if (clients[i].connected) { lastDeviceSeenMs = Date.now(); break }
-    }
+    if (clients.length > 0) lastDeviceSeenMs = Date.now()
     // An unchanged list must not reset the model: every assignment rebuilds
     // the delegates and re-runs the count bindings, open or not.
     if (text === lastClientsRaw) return
@@ -364,7 +319,6 @@ Panel {
   }
 
   function refreshAll() {
-    refreshDependencies()
     refreshStatus()
     refreshInterfaces()
     refreshClients()
@@ -436,12 +390,6 @@ Panel {
   }
 
   function startHotspot() {
-    // Belt and braces: the toggle is hidden while deps are missing, but never
-    // let a start reach pkexec without create_ap behind it.
-    if (depsBlocked) {
-      showError("Omaspot still needs " + missingBlocking[0].package)
-      return
-    }
     var errors = Model.validate({ ssid: ssid, password: password, band: band, channelMode: channelMode, channel: channel })
     if (errors.length > 0) {
       showError(errors.join(" · "))
@@ -473,8 +421,9 @@ Panel {
     stopErrDone = false
     status = "stopping"
     saveState()
-    // The backend knows the running create_ap pid, so "auto" still stops a
-    // hotspot that was started outside the panel (e.g. from the GUI).
+    // The backend deactivates its own NetworkManager profile by id, so
+    // "auto" still stops a hotspot even when the panel's cached interface
+    // name is stale.
     stopProc.command = [backendPath, "stop", hotspotInterface !== "" ? hotspotInterface : "auto"]
     stopProc.running = true
   }
@@ -760,19 +709,6 @@ Panel {
   }
 
   Process {
-    id: dependencyProc
-    command: [root.backendPath, "doctor"]
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyDependencies(text) }
-    stderr: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var message = String(text || "").trim()
-        if (message !== "") root.statusError = message
-      }
-    }
-  }
-
-  Process {
     id: startProc
     stdinEnabled: true
     // stdout carries the diagnostic report on failure, stderr the headline.
@@ -810,9 +746,13 @@ Panel {
         // Never wait forever on a stream that does not report its end.
         if (root.startExited) startFinishTimer.restart()
       } else if (root.startPending) {
+        // The NetworkManager backend's start returns as soon as the AP is
+        // activated, while the hotspot stays up, so exit code 0 is success
+        // here rather than the process dying early (the create_ap holder
+        // semantics on main). Clear the pending flag and let the status
+        // poll that follows confirm "active" (or, if activation somehow
+        // did not stick, report the start as having exited).
         root.startPending = false
-        root.status = "inactive"
-        root.showError("The hotspot exited before becoming active")
       }
       root.refreshStatus()
     }
@@ -927,7 +867,6 @@ Panel {
     repeat: false
     onTriggered: if (!secureStateFile.running) secureStateFile.running = true
   }
-  Timer { id: copiedTimer; interval: 1800; repeat: false; onTriggered: root.installCopied = false }
   Timer { id: errorTimer; interval: 8000; repeat: false; onTriggered: root.clearError() }
   Timer { id: logCopiedTimer; interval: 1800; repeat: false; onTriggered: root.logCopied = false }
   Timer { id: startFinishTimer; interval: 1500; repeat: false; onTriggered: root.finishStart(true) }
@@ -984,8 +923,7 @@ Panel {
           anchors.verticalCenter: parent.verticalCenter
           width: Math.round(headerLabels.implicitHeight)
           height: width
-          mode: root.depsBlocked ? "blocked"
-            : root.hotspotActive ? "on"
+          mode: root.hotspotActive ? "on"
             : root.busy ? "busy" : "off"
           clients: root.connectedCount
           ink: root.hotspotActive || root.busy ? Commons.Color.accent : root.foreground
@@ -1041,8 +979,6 @@ Panel {
           id: toggleControl
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          visible: !root.depsBlocked
-          // A hotspot cannot be started without create_ap, so do not offer it.
           checked: root.hotspotActive || root.status === "starting"
           busy: root.busy
           enabled: !root.busy
@@ -1052,140 +988,9 @@ Panel {
         }
       }
 
-      // Shown instead of the hotspot controls while a required package is absent.
-      // Everything here is backend-provided text; the copy button is the only action
-      // so a first-run user cannot start a half-working configuration.
-      Rectangle {
-        width: parent.width
-        height: installCardInner.implicitHeight + Style.space(24)
-        radius: Style.cornerRadius
-        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.035)
-        border.color: root.hairline
-        border.width: Math.max(1, Style.space(1))
-        visible: root.depsBlocked
-        opacity: visible ? 1 : 0
-        scale: visible ? 1 : 0.98
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-
-        Column {
-          id: installCardInner
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.margins: Style.space(12)
-          spacing: Style.space(8)
-
-          Text {
-            width: parent.width
-            text: root.missingBlocking.length === 1
-              ? "Install the required package to enable the hotspot:"
-              : "Install the required packages to enable the hotspot:"
-            color: root.foreground
-            wrapMode: Text.Wrap
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: root.fontBody
-            font.bold: true
-          }
-
-          Repeater {
-            model: root.missingBlocking
-            Row {
-              required property var modelData
-              width: parent.width
-              spacing: Style.space(8)
-
-              Text {
-                width: Style.space(10)
-                text: "•"
-                color: Commons.Color.urgent
-                font.family: Style.font.family
-                font.pixelSize: root.fontBodySmall
-              }
-              Text {
-                width: parent.width - Style.space(10) - parent.spacing
-                text: modelData.package
-                color: root.foreground
-                elide: Text.ElideRight
-                font.family: Style.font.family
-                font.pixelSize: root.fontBodySmall
-              }
-            }
-          }
-
-          Text {
-            width: parent.width
-            visible: root.installCommand !== ""
-            text: "Run this in a terminal, then select Re-check:"
-            color: Commons.Color.muted
-            wrapMode: Text.Wrap
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: root.fontCaption
-          }
-
-          Rectangle {
-            width: parent.width
-            height: Style.space(38)
-            radius: Style.space(6)
-            color: Commons.Color.popups.background
-            border.color: root.installCopied ? Commons.Color.accent : Commons.Color.popups.border
-            Behavior on border.color { ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-            border.width: Math.max(1, Style.space(1))
-
-            Text {
-              anchors.left: parent.left
-              anchors.right: copyInstall.left
-              anchors.leftMargin: Style.space(10)
-              anchors.rightMargin: Style.space(6)
-              anchors.verticalCenter: parent.verticalCenter
-              text: root.installCommand !== "" ? root.installCommand : "yay -S --needed linux-wifi-hotspot"
-              color: root.foreground
-              elide: Text.ElideRight
-              font.family: "monospace"
-              font.pixelSize: root.fontCaption
-            }
-
-            Button {
-              fontSize: root.fontBody
-              id: copyInstall
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.rightMargin: Style.space(4)
-              text: root.installCopied ? "Copied" : "Copy"
-              onClicked: root.copyInstallCommand()
-            }
-          }
-
-          Row {
-            width: parent.width
-            spacing: Style.space(8)
-
-            Button {
-              fontSize: root.fontBody
-              id: recheckButton
-              text: "Re-check"
-              onClicked: {
-                root.installCopied = false
-                root.refreshDependencies()
-              }
-            }
-            Text {
-              anchors.verticalCenter: parent.verticalCenter
-              width: parent.width - recheckButton.width - Style.space(8)
-              text: "After installing, select Re-check to continue."
-              color: Commons.Color.muted
-              wrapMode: Text.Wrap
-              font.family: Style.font.family
-              font.pixelSize: root.fontCaption
-            }
-          }
-        }
-      }
-
       // Hotspot card: the QR tile beside the network it joins. While the
       // hotspot is off the tile is a quiet placeholder rather than a fake code.
       Rectangle {
-        visible: !root.depsBlocked
         width: parent.width
         height: Math.max(qrTile.height, cardInfo.implicitHeight) + Style.space(24)
         radius: Style.cornerRadius
@@ -1367,7 +1172,7 @@ Panel {
       // Error banner: what went wrong and what to do, with the full report one
       // click away when the backend sent one.
       Rectangle {
-        visible: !root.depsBlocked && root.errorInfo.title !== ""
+        visible: root.errorInfo.title !== ""
         width: parent.width
         height: errorInner.implicitHeight + Style.space(24)
         radius: Style.cornerRadius
@@ -1465,14 +1270,14 @@ Panel {
         }
       }
 
-      // Recently connected devices, newest first. Backend-parsed values only.
+      // Currently connected devices. Backend-parsed values only.
       // The list is capped and scrolls rather than growing the flyout, so a busy
       // hotspot cannot push the settings below it off screen. ListView contributes
       // no implicitHeight, which is what keeps the card the same size as before.
       Column {
         width: parent.width
         spacing: Style.space(6)
-        visible: !root.depsBlocked && root.hotspotActive
+        visible: root.hotspotActive
         opacity: visible ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
@@ -1482,6 +1287,14 @@ Panel {
             fontSize: root.fontCaption
             text: "Connected devices"
             foreground: root.foreground
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "· names need dnsmasq"
+            color: Commons.Color.muted
+            font.family: Style.font.family
+            font.pixelSize: root.fontCaption
           }
           Rectangle {
             id: countBadge
@@ -1556,7 +1369,7 @@ Panel {
             width: ListView.view.width
             height: deviceRowInner.implicitHeight + Style.space(12)
             radius: Style.cornerRadius
-            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, modelData.connected ? 0.04 : 0)
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
 
             Row {
               id: deviceRowInner
@@ -1571,7 +1384,7 @@ Panel {
                 id: deviceIcon
                 textFormat: Text.PlainText
                 text: "\u{f011c}"
-                color: modelData.connected ? Commons.Color.accent : Commons.Color.muted
+                color: Commons.Color.accent
                 font.family: Style.font.family
                 font.pixelSize: root.fontBody
                 anchors.verticalCenter: parent.verticalCenter
@@ -1583,14 +1396,14 @@ Panel {
                   width: parent.width
                   textFormat: Text.PlainText
                   text: modelData.name
-                  color: modelData.connected ? root.foreground : Commons.Color.muted
+                  color: root.foreground
                   elide: Text.ElideRight
                   font.family: Style.font.family
                   font.pixelSize: root.fontBodySmall
                 }
                 Text {
                   textFormat: Text.PlainText
-                  text: modelData.connected ? "Connected" : "Recently seen"
+                  text: "Connected"
                   color: Commons.Color.muted
                   font.family: Style.font.family
                   font.pixelSize: root.fontCaption
@@ -1611,14 +1424,12 @@ Panel {
       }
 
       PanelSeparator {
-        visible: !root.depsBlocked
         foreground: root.foreground
       }
 
       // Settings. Locked while the hotspot runs; the note says so up front
       // instead of leaving the controls to look broken.
       Item {
-        visible: !root.depsBlocked
         width: parent.width
         height: settingsHeader.implicitHeight
         PanelSectionHeader {
@@ -1640,7 +1451,6 @@ Panel {
       }
 
       Dropdown {
-        visible: !root.depsBlocked
         opacity: root.settingsOpacity
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         id: upstreamDropdown
@@ -1655,7 +1465,6 @@ Panel {
 
       // Label column at a fixed width so the two segmented rows line up.
       Row {
-        visible: !root.depsBlocked
         opacity: root.settingsOpacity
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
@@ -1700,7 +1509,6 @@ Panel {
       }
 
       Row {
-        visible: !root.depsBlocked
         opacity: root.settingsOpacity
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
@@ -1763,7 +1571,7 @@ Panel {
       // On Auto the backend follows the band of the Wi-Fi network being
       // shared, which can differ from the band selected above.
       Text {
-        visible: !root.depsBlocked && root.channelMode === "auto"
+        visible: root.channelMode === "auto"
         opacity: root.settingsOpacity
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         x: root.settingsLabelWidth + Style.space(10)
@@ -1777,7 +1585,6 @@ Panel {
       }
 
       Row {
-        visible: !root.depsBlocked
         opacity: root.settingsOpacity
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
@@ -1830,7 +1637,6 @@ Panel {
       }
 
       Row {
-        visible: !root.depsBlocked
         opacity: root.settingsOpacity
         Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width

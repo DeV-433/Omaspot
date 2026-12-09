@@ -9,7 +9,6 @@ import qs.Commons as Commons
 //            the ring (up to three), creeping round a little with each ripple
 //   busy     solid spot breathing, ring at half strength: starting/stopping
 //   off      a small spot inside a faint ring: asleep
-//   blocked  the off mark struck through: a required package is missing
 //
 // The bar draws this at about 12px, so the still silhouette carries the state
 // (big bright spot and ring = on, small spot in a faint ring = off) and motion only adds life on top. Every state
@@ -130,17 +129,6 @@ Rectangle {
       NumberAnimation { from: 1; to: 0.62; duration: 560; easing.type: Easing.InOutSine }
       NumberAnimation { from: 0.62; to: 1; duration: 560; easing.type: Easing.InOutSine }
     }
-  }
-
-  // Not installed: a slash across the whole mark, ring to ring.
-  Rectangle {
-    visible: mark.mode === "blocked"
-    anchors.centerIn: parent
-    width: mark.stroke
-    height: mark.ringSize
-    radius: width / 2
-    rotation: 45
-    color: mark.ink
   }
 
   // One bead per connected device, sitting on the ring and evenly spaced.

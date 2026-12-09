@@ -73,27 +73,11 @@ test("parseClients validates fields and dedupes by mac", () => {
   ].join("\n")
   const clients = Model.parseClients(raw)
   assert.equal(clients.length, 3)
-  assert.deepEqual(clients[0], { mac: "aa:a5:3d:81:67:be", ip: "192.168.12.67", name: "realme-GT-6T", connected: true })
+  assert.deepEqual(clients[0], { mac: "aa:a5:3d:81:67:be", ip: "192.168.12.67", name: "realme-GT-6T" })
   // Unusable hostname falls back to the MAC tail; a bad IP becomes "*".
   assert.equal(clients[1].name, "Device BB:BB")
   assert.equal(clients[1].ip, "*")
   assert.equal(clients[2].ip, "*")
-  assert.equal(clients[2].connected, false)
-})
-
-test("parseDoctor only accepts blocking entries and a plain pacman install line", () => {
-  const report = Model.parseDoctor([
-    "ok\tcreate_ap\tlinux-wifi-hotspot\tblocking",
-    "missing\tdnsmasq\tdnsmasq\tblocking",
-    "missing\tqrencode\tqrencode\toptional",
-    "install\tyay -S --needed dnsmasq"
-  ].join("\n"))
-  assert.deepEqual(report.blocking, [{ command: "dnsmasq", package: "dnsmasq" }])
-  assert.equal(report.install, "yay -S --needed dnsmasq")
-
-  // Anything that is not a plain package list never reaches the clipboard.
-  const evil = Model.parseDoctor("install\tyay -S --needed dnsmasq; rm -rf ~")
-  assert.equal(evil.install, "")
 })
 
 test("parseAsciiQr turns qrencode output into runs", () => {
@@ -153,8 +137,7 @@ test("funIdleStop explains the automatic turn-off", () => {
   assert.match(notice.body, /No devices joined for 15 minutes/)
 })
 
-test("funNotice names missing packages and speaks plainly for known errors", () => {
-  assert.match(Model.funNotice("dnsmasq is missing", "", false).body, /yay -S --needed dnsmasq/)
+test("funNotice speaks plainly for known errors", () => {
   assert.match(Model.funNotice("Could not render the hotspot QR code", "", false).summary, /modern art/)
   const unknown = Model.funNotice("Something broke", "Try the thing", false)
   assert.equal(unknown.summary, "Omaspot stubbed its toe")
