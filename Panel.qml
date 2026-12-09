@@ -513,8 +513,11 @@ Panel {
   function generateQr() {
     if (!hotspotActive || qrProc.running) return
     // Reopening the flyout while the same network is up must not redraw (and
-    // flicker) a code that is already on screen.
-    if (qrReady && qrFor === ssid + "\0" + password) return
+    // flicker) a code that is already on screen — but only if a paint
+    // actually drew it. A code generated while the flyout was closed can
+    // leave qrReady set with a Canvas that never painted (it may have run
+    // with a zero module size while hidden), which showed as a blank tile.
+    if (qrReady && qrPaint.paintedOk && qrFor === ssid + "\0" + password) return
     qrReady = false
     qrRuns = []
     qrSize = 0
@@ -1228,7 +1231,11 @@ Panel {
               id: qrPaint
               anchors.fill: parent
               property int moduleSize: qrCanvas.moduleSize
+              // True only after a paint that actually drew runs; generateQr's
+              // cache trusts qrReady only when this holds.
+              property bool paintedOk: false
               onPaint: {
+                paintedOk = false
                 var ctx = getContext("2d")
                 ctx.clearRect(0, 0, width, height)
                 if (moduleSize <= 0) return
@@ -1237,13 +1244,18 @@ Panel {
                 for (var i = 0; i < runs.length; i++)
                   ctx.fillRect(runs[i].x * moduleSize, runs[i].y * moduleSize,
                                runs[i].w * moduleSize, moduleSize)
+                paintedOk = runs.length > 0
               }
               onModuleSizeChanged: requestPaint()
               onWidthChanged: requestPaint()
               onHeightChanged: requestPaint()
+              Component.onCompleted: requestPaint()
               Connections {
                 target: root
                 function onQrRunsChanged() { qrPaint.requestPaint() }
+                // Repaint on open: paints requested while the flyout was
+                // closed may have run with no size, or never run at all.
+                function onOpenedChanged() { if (root.opened) qrPaint.requestPaint() }
               }
             }
           }
