@@ -114,6 +114,21 @@ Panel {
   property int pasteSnapshotCursor: -1
   property int pasteSnapshotSelectionStart: -1
   property int pasteSnapshotSelectionEnd: -1
+  // Poll scheduling: the one-second tick below decides when the next backend
+  // poll is due instead of fixed timers spawning a process whether or not
+  // anyone is looking. next*PollMs are the epoch-ms deadlines.
+  property real nextStatusPollMs: 0
+  property real nextClientsPollMs: 0
+  // Last text actually written to the settings file, so a save that changes
+  // nothing (a status transition, a debounced flush after an immediate one)
+  // costs no write and no chmod.
+  property string lastSavedText: ""
+  // Last raw results, so an unchanged poll result never resets a model.
+  property string lastClientsRaw: ""
+  property string lastUpstreamOptionsJson: ""
+  property string lastDoctorJson: ""
+  // The credentials the current QR code was drawn for ("ssid\0password").
+  property string qrFor: ""
 
   readonly property string moduleId: "io.github.devanshu.omaspot"
   readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/omarchy/settings"
@@ -137,6 +152,7 @@ Panel {
 
   function close() {
     cancelPendingPaste()
+    saveState()
     root.controller.hide()
     passwordVisible = false
   }
@@ -157,21 +173,37 @@ Panel {
     channel = state.channel
     upstream = state.upstream
     settingsLoaded = true
+    lastSavedText = stateText()
     if (upstreamOptions.length === 1 && upstream !== "auto")
       upstreamOptions = [{ value: "auto", label: "Auto-detect" }, { value: upstream, label: upstream + " · saved" }]
   }
 
-  function saveState() {
-    if (!settingsLoaded) return
-    var state = {
+  function stateText() {
+    return JSON.stringify({
       ssid: ssid,
       password: password,
       band: band,
       channelMode: channelMode,
       channel: channel,
       upstream: upstream
-    }
-    stateFile.setText(JSON.stringify(state, null, 2) + "\n")
+    }, null, 2) + "\n"
+  }
+
+  // Immediate save, for the moments that must not wait (starting, stopping, a
+  // status transition, closing the panel). A no-op when nothing changed.
+  function saveState() {
+    if (!settingsLoaded) return
+    saveTimer.stop()
+    var text = stateText()
+    if (text === lastSavedText) return
+    lastSavedText = text
+    stateFile.setText(text)
+  }
+
+  // Typing and button presses land here: a burst of keystrokes becomes one
+  // write (and one chmod) instead of one per character.
+  function requestSaveState() {
+    if (settingsLoaded) saveTimer.restart()
   }
 
   // report: the backend's diagnostic report for this error, if it sent one.
@@ -243,7 +275,24 @@ Panel {
         : stopExitCode === 126 ? "Polkit authorization was cancelled" : "Could not stop the hotspot")
   }
 
+  // How often the hotspot state is worth a backend poll. While a start or
+  // stop is in flight the panel is watching for it, so poll briskly; with the
+  // flyout open, at the old cadence; closed, the bar mark only needs to catch
+  // an outside change or a death reasonably soon, and an idle machine should
+  // not fork a shell script every three seconds forever. Anything the user
+  // does directly (open, toggle, a process exiting) refreshes immediately.
+  function statusPollIntervalMs() {
+    if (root.busy || root.startPending) return 1000
+    if (root.opened) return 3000
+    return root.hotspotActive ? 10000 : 15000
+  }
+
+  function clientsPollIntervalMs() {
+    return root.opened ? 5000 : 10000
+  }
+
   function refreshStatus() {
+    nextStatusPollMs = Date.now() + statusPollIntervalMs()
     if (!statusProc.running) statusProc.running = true
   }
 
@@ -259,6 +308,9 @@ Panel {
 
   function applyDependencies(raw) {
     var report = Model.parseDoctor(raw)
+    var reportJson = JSON.stringify(report)
+    if (reportJson === lastDoctorJson) return
+    lastDoctorJson = reportJson
     var wasBlocked = root.depsBlocked
     missingBlocking = report.blocking
     installCommand = report.install
@@ -284,11 +336,17 @@ Panel {
   // Reads DHCP leases and the iw station table from the already-validated
   // instance state, so this never needs polkit and never blocks on a prompt.
   function refreshClients() {
+    nextClientsPollMs = Date.now() + clientsPollIntervalMs()
     if (root.hotspotActive && !clientsProc.running) clientsProc.running = true
   }
 
   function applyClients(raw) {
-    connectedDevices = Model.parseClients(raw)
+    // An unchanged list must not reset the model: every assignment rebuilds
+    // the delegates and re-runs the count bindings, open or not.
+    var text = String(raw || "")
+    if (text === lastClientsRaw) return
+    lastClientsRaw = text
+    connectedDevices = Model.parseClients(text)
   }
 
   function refreshAll() {
@@ -330,13 +388,17 @@ Panel {
       qrReady = false
       qrRuns = []
       qrSize = 0
+      qrFor = ""
     }
     if (status === "inactive" && (previous === "stopping" || previous === "starting")) {
       if (previous === "starting" && result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "")
         showError("The hotspot exited before becoming active")
       saveState()
     }
-    if (status !== "active" && connectedDevices.length > 0) connectedDevices = []
+    if (status !== "active" && connectedDevices.length > 0) {
+      connectedDevices = []
+      lastClientsRaw = ""
+    }
   }
 
   function applyInterfaces(raw) {
@@ -350,6 +412,9 @@ Panel {
       }
       if (!found) options.push({ value: upstream, label: upstream + " · unavailable" })
     }
+    var optionsJson = JSON.stringify(options)
+    if (optionsJson === lastUpstreamOptionsJson) return
+    lastUpstreamOptionsJson = optionsJson
     upstreamOptions = options
   }
 
@@ -417,6 +482,9 @@ Panel {
 
   function generateQr() {
     if (!hotspotActive || qrProc.running) return
+    // Reopening the flyout while the same network is up must not redraw (and
+    // flicker) a code that is already on screen.
+    if (qrReady && qrFor === ssid + "\0" + password) return
     qrReady = false
     qrRuns = []
     qrSize = 0
@@ -428,13 +496,14 @@ Panel {
     qrRuns = result.runs
     qrSize = result.size
     qrReady = qrSize > 0
+    qrFor = qrReady ? ssid + "\0" + password : ""
     if (!qrReady) showError("Could not render the hotspot QR code")
   }
 
   function setUpstream(value) {
     if (!settingsEditable) return
     upstream = value
-    saveState()
+    requestSaveState()
   }
 
   function setBand(value) {
@@ -442,29 +511,29 @@ Panel {
     band = value
     if (!Model.validChannelForBand(band, channel))
       channel = band === "5" ? "149" : "1"
-    saveState()
+    requestSaveState()
     scheduleQr()
   }
 
   function setChannelMode(value) {
     if (!settingsEditable) return
     channelMode = value
-    saveState()
+    requestSaveState()
   }
   function setChannel(value) {
     if (!settingsEditable) return
     channel = value
-    saveState()
+    requestSaveState()
   }
   function setSsid(value) {
     if (!settingsEditable) return
     ssid = value
-    saveState()
+    requestSaveState()
   }
   function setPassword(value) {
     if (!settingsEditable) return
     password = value
-    saveState()
+    requestSaveState()
   }
 
   function cancelPendingPaste() {
@@ -781,26 +850,29 @@ Panel {
     }
   }
 
+  // One cheap tick drives both polls; the deadlines it checks are set by
+  // refreshStatus()/refreshClients(), so a direct refresh (open, toggle, a
+  // process exiting) also pushes the next scheduled poll out. A gap far
+  // longer than the tick means the machine suspended (or the shell stalled);
+  // refresh everything once, as before. The clients poll only ever runs
+  // while the hotspot is up, and the backend exits immediately otherwise.
   Timer {
-    interval: 3000
+    interval: 1000
     repeat: true
     running: true
     onTriggered: {
-      var now = (new Date()).getTime()
+      var now = Date.now()
       if (root.lastStatusTickMs > 0 && now - root.lastStatusTickMs > 8000) {
+        root.lastStatusTickMs = now
         root.refreshAll()
+        return
       }
       root.lastStatusTickMs = now
-      root.refreshStatus()
+      if (now >= root.nextStatusPollMs) root.refreshStatus()
+      if (root.hotspotActive && now >= root.nextClientsPollMs) root.refreshClients()
     }
   }
-  // Only polls while the hotspot is up; the backend exits immediately otherwise.
-  Timer {
-    interval: 5000
-    repeat: true
-    running: root.hotspotActive
-    onTriggered: root.refreshClients()
-  }
+  Timer { id: saveTimer; interval: 400; repeat: false; onTriggered: root.saveState() }
   Timer { id: qrTimer; interval: 220; repeat: false; onTriggered: root.generateQr() }
   Timer {
     id: secureStatePermissionTimer
