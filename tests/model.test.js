@@ -1,0 +1,150 @@
+// Regression checks for Model.js, the pure parsing/validation layer.
+// Run with: node --test tests/model.test.js   (no dependencies)
+"use strict"
+
+const test = require("node:test")
+const assert = require("node:assert/strict")
+const Model = require("../Model.js")
+
+test("defaults are the fresh-install state", () => {
+  assert.deepEqual(Model.defaults(), {
+    ssid: "Omaspot",
+    password: "omaspot123",
+    band: "2.4",
+    channelMode: "auto",
+    channel: "1",
+    upstream: "auto"
+  })
+})
+
+test("parseState tolerates malformed input and normalizes bad values", () => {
+  assert.equal(Model.parseState("not json").ssid, "Omaspot")
+  assert.equal(Model.parseState("").band, "2.4")
+  const state = Model.parseState(JSON.stringify({ band: "6", channelMode: "weird", ssid: "" }))
+  assert.equal(state.band, "2.4")
+  assert.equal(state.channelMode, "auto")
+  assert.equal(state.ssid, "Omaspot")
+})
+
+test("parseStatus reads the tab-separated status line", () => {
+  const active = Model.parseStatus("active\tap0\t1234\t\t\t149\t5745")
+  assert.equal(active.state, "active")
+  assert.equal(active.hotspotInterface, "ap0")
+  assert.equal(active.liveChannel, "149")
+  assert.equal(active.liveBand, "5")
+  assert.equal(active.shutdown, false)
+
+  const low = Model.parseStatus("inactive\t\t\t\tomaspot: The hotspot stopped unexpectedly||hint")
+  assert.equal(low.state, "inactive")
+  assert.equal(low.reason, "The hotspot stopped unexpectedly||hint")
+  assert.equal(low.liveBand, "")
+
+  const down = Model.parseStatus("inactive\t\t\t\t\tshutdown")
+  assert.equal(down.shutdown, true)
+})
+
+test("parseError prefers the last structured line and splits title/hint", () => {
+  assert.deepEqual(Model.parseError(""), { title: "", hint: "" })
+  assert.deepEqual(Model.parseError("omaspot: Title here||Do this next"), { title: "Title here", hint: "Do this next" })
+  assert.deepEqual(Model.parseError("noise\nomaspot: Real||Fix\ntrailing"), { title: "Real", hint: "Fix" })
+  assert.deepEqual(Model.parseError("just a title"), { title: "just a title", hint: "" })
+})
+
+test("parseInterfaces dedupes and labels by type", () => {
+  const ifaces = Model.parseInterfaces("wlan0\twifi\neth0\tethernet\nwlan0\twifi\n")
+  assert.deepEqual(ifaces.map(i => i.value), ["wlan0", "eth0"])
+  assert.equal(ifaces[0].label, "wlan0 · wifi")
+  assert.deepEqual(Model.parseInterfaces(""), [])
+})
+
+test("parseClients validates fields and dedupes by mac", () => {
+  const raw = [
+    "aa:a5:3d:81:67:be\t192.168.12.67\trealme-GT-6T\tconnected",
+    "aa:a5:3d:81:67:be\t192.168.12.67\trealme-GT-6T\tconnected",
+    "not-a-mac\t192.168.12.68\tphone\tconnected",
+    "bb:bb:bb:bb:bb:bb\t*\tbad name with spaces\tconnected",
+    "cc:cc:cc:cc:cc:cc\tnot-an-ip\t\tseen"
+  ].join("\n")
+  const clients = Model.parseClients(raw)
+  assert.equal(clients.length, 3)
+  assert.deepEqual(clients[0], { mac: "aa:a5:3d:81:67:be", ip: "192.168.12.67", name: "realme-GT-6T", connected: true })
+  // Unusable hostname falls back to the MAC tail; a bad IP becomes "*".
+  assert.equal(clients[1].name, "Device BB:BB")
+  assert.equal(clients[1].ip, "*")
+  assert.equal(clients[2].ip, "*")
+  assert.equal(clients[2].connected, false)
+})
+
+test("parseDoctor only accepts blocking entries and a plain pacman install line", () => {
+  const report = Model.parseDoctor([
+    "ok\tcreate_ap\tlinux-wifi-hotspot\tblocking",
+    "missing\tdnsmasq\tdnsmasq\tblocking",
+    "missing\tqrencode\tqrencode\toptional",
+    "install\tyay -S --needed dnsmasq"
+  ].join("\n"))
+  assert.deepEqual(report.blocking, [{ command: "dnsmasq", package: "dnsmasq" }])
+  assert.equal(report.install, "yay -S --needed dnsmasq")
+
+  // Anything that is not a plain package list never reaches the clipboard.
+  const evil = Model.parseDoctor("install\tyay -S --needed dnsmasq; rm -rf ~")
+  assert.equal(evil.install, "")
+})
+
+test("parseAsciiQr turns qrencode output into runs", () => {
+  // Smallest geometry the parser accepts: 21 modules, 42 chars per line.
+  const blank = " ".repeat(42)
+  const lines = Array.from({ length: 21 }, () => blank)
+  lines[0] = "##" + blank.slice(2)
+  lines[2] = "####" + blank.slice(4)
+  const qr = Model.parseAsciiQr(lines.join("\n"))
+  assert.equal(qr.size, 21)
+  assert.deepEqual(qr.runs, [
+    { x: 0, y: 0, w: 1 },
+    { x: 0, y: 2, w: 2 }
+  ])
+  assert.deepEqual(Model.parseAsciiQr("too short"), { rows: [], runs: [], size: 0 })
+})
+
+test("qrRuns merges each row's dark modules", () => {
+  assert.deepEqual(Model.qrRuns(["1001", "1110"]), [
+    { x: 0, y: 0, w: 1 },
+    { x: 3, y: 0, w: 1 },
+    { x: 0, y: 1, w: 3 }
+  ])
+})
+
+test("validChannelForBand knows both bands and rejects crossovers", () => {
+  assert.equal(Model.validChannelForBand("2.4", "6"), true)
+  assert.equal(Model.validChannelForBand("2.4", "149"), false)
+  assert.equal(Model.validChannelForBand("5", "149"), true)
+  assert.equal(Model.validChannelForBand("5", "1"), false)
+  assert.equal(Model.validChannelForBand("6", "1"), false)
+})
+
+test("validate enforces SSID bytes, passphrase shape, and manual channels", () => {
+  const ok = { ssid: "Home", password: "correct horse", band: "2.4", channelMode: "manual", channel: "6" }
+  assert.deepEqual(Model.validate(ok), [])
+  assert.equal(Model.validate({ ...ok, ssid: "" }).length, 1)
+  assert.equal(Model.validate({ ...ok, ssid: "é".repeat(17) }).length, 1) // 34 UTF-8 bytes
+  assert.equal(Model.validate({ ...ok, password: "short" }).length, 1)
+  assert.equal(Model.validate({ ...ok, password: "pässword123" }).length, 1)
+  assert.equal(Model.validate({ ...ok, channel: "149" }).length, 1)
+  assert.equal(Model.utf8Length("é"), 2)
+})
+
+test("replaceTextRange applies bounded edits and rejects bad ones", () => {
+  assert.deepEqual(Model.replaceTextRange("abc", 1, 2, "XY", 10, false), { text: "aXYc", cursor: 3 })
+  assert.equal(Model.replaceTextRange("abc", 0, 0, "a".repeat(20), 10, false), null)
+  assert.equal(Model.replaceTextRange("149", 3, 3, "a", 3, true), null)
+  assert.equal(Model.replaceTextRange("149", 3, 3, "2", 3, true), null) // would exceed 3 chars
+  assert.deepEqual(Model.replaceTextRange("14", 2, 2, "9", 3, true), { text: "149", cursor: 3 })
+  assert.equal(Model.replaceTextRange("abc", 0, 0, "\n", 10, false), null)
+})
+
+test("funNotice names missing packages and speaks plainly for known errors", () => {
+  assert.match(Model.funNotice("dnsmasq is missing", "", false).body, /yay -S --needed dnsmasq/)
+  assert.match(Model.funNotice("Could not render the hotspot QR code", "", false).summary, /modern art/)
+  const unknown = Model.funNotice("Something broke", "Try the thing", false)
+  assert.equal(unknown.summary, "Omaspot stubbed its toe")
+  assert.match(unknown.body, /Something broke/)
+})

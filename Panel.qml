@@ -1428,12 +1428,25 @@ Panel {
             foreground: root.foreground
           }
           Rectangle {
+            id: countBadge
             visible: root.connectedCount > 0
             anchors.verticalCenter: parent.verticalCenter
             width: countText.implicitWidth + Style.space(12)
             height: countText.implicitHeight + Style.space(2)
             radius: height / 2
             color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+            // A small pop when the count changes: someone joined or left.
+            SequentialAnimation {
+              id: badgePop
+              NumberAnimation { target: countBadge; property: "scale"; to: 1.18; duration: Style.duration(90); easing.type: Easing.OutCubic }
+              NumberAnimation { target: countBadge; property: "scale"; to: 1; duration: Style.duration(140); easing.type: Easing.OutCubic }
+            }
+            Connections {
+              target: root
+              function onConnectedCountChanged() {
+                if (countBadge.visible && !badgePop.running && Style.duration(1000) > 0) badgePop.start()
+              }
+            }
             Text {
               id: countText
               anchors.centerIn: parent
@@ -1681,6 +1694,8 @@ Panel {
           enabled: root.opened && root.settingsEditable
           readOnly: true
           visible: root.channelMode === "manual"
+          opacity: visible ? 1 : 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
           width: Style.space(70)
           text: root.channel
           placeholderText: root.band === "5" ? "149" : "1"

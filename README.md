@@ -99,7 +99,12 @@ sudo rm -rf /tmp/create_ap.common.conf
 omarchy plugin validate .
 bash -n backend/omaspotctl
 backend/omaspotctl doctor   # check dependencies from a terminal
+node --test tests/model.test.js   # Model.js parsing/validation checks
 ```
+
+`Panel.qml` is loaded through a `Loader`; if an edit there doesn't appear in
+the running shell, restart it (`omarchy restart shell`) — the hot reload can
+keep serving the cached panel component.
 
 ## License
 
