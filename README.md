@@ -41,16 +41,16 @@ naming the package to install.
 omarchy plugin add https://github.com/DeV-433/Omaspot.git --enable --yes
 ```
 
-To update later:
-
-```sh
-omarchy plugin update io.github.devanshu.omaspot
-```
-
 To remove:
 
 ```sh
 omarchy plugin remove io.github.devanshu.omaspot
+```
+
+To update later:
+
+```sh
+omarchy plugin update io.github.devanshu.omaspot
 ```
 
 Omaspot runs inside the Omarchy shell process. As with any plugin, review the
