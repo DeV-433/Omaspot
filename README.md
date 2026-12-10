@@ -47,6 +47,12 @@ To update later:
 omarchy plugin update io.github.devanshu.omaspot
 ```
 
+To remove:
+
+```sh
+omarchy plugin remove io.github.devanshu.omaspot
+```
+
 Omaspot runs inside the Omarchy shell process. As with any plugin, review the
 code before installing it from a source you don't trust.
 
