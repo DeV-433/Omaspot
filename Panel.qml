@@ -1304,14 +1304,6 @@ Panel {
             text: "Connected devices"
             foreground: root.foreground
           }
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: "· names need dnsmasq"
-            color: Commons.Color.muted
-            font.family: Style.font.family
-            font.pixelSize: root.fontCaption
-          }
           Rectangle {
             id: countBadge
             visible: root.connectedCount > 0
