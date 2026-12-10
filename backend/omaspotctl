@@ -553,6 +553,18 @@ valid_mac() {
   [[ $1 =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]]
 }
 
+# DHCP client names are chosen by whatever joins the hotspot, so they are
+# attacker-controlled text (arriving here via dnsmasq's DNS answers). Keep
+# a short conservative subset and drop the rest.
+clean_hostname() {
+  local name="${1%%$'\t'}"
+  case "$name" in
+    '' | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  [ "${#name}" -le 64 ] || return 1
+  printf '%s' "$name"
+}
+
 valid_ipv4() {
   [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
   local octet
@@ -564,16 +576,11 @@ valid_ipv4() {
   done
 }
 
-# Connected devices come from the kernel station table (unprivileged);
-# addresses are enriched from the neighbour table, and names/IPs from
-# NetworkManager's dnsmasq leases when they are readable. On a stock Arch
-# install /var/lib/NetworkManager is root-only, so leases normally are
-# not, and the list degrades to connected devices only, without names.
 # Connected devices only, from the kernel station table (unprivileged),
-# with addresses enriched from the neighbour table. Device names would
-# come from NetworkManager's dnsmasq leases, but that directory is
-# root-only on a stock install, so names stay "*" (the panel labels
-# devices by MAC suffix) -- dnsmasq leases are needed to see names.
+# with addresses enriched from the neighbour table. Device names come
+# from dnsmasq leases -- but that directory is root-only, so instead the
+# backend asks dnsmasq itself over DNS (reverse lookup), which answers
+# from its leases without needing file access.
 clients() {
   find_active_ap || return 0
   local iface="$AP_IFACE"
@@ -610,10 +617,22 @@ clients() {
     done < <(ip neigh show dev "$iface" 2>/dev/null)
   fi
 
+  # dnsmasq's own address on this interface is its DNS listen address;
+  # reverse lookups there resolve lease hostnames without file access.
+  local gw='' dns_out host
+  gw="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk '{print $4}' | head -n 1 | cut -d/ -f1)"
+
   local -a ordered=()
   mapfile -t ordered < <(printf '%s\n' "${!associated[@]}" | sort)
   for key in "${ordered[@]}"; do
-    printf '%s\t%s\t%s\t%s\n' "$key" "${neigh[$key]:-*}" '*' connected
+    host='*'
+    if [ -n "$gw" ] && [ "${neigh[$key]:-*}" != '*' ] && command -v dig >/dev/null 2>&1; then
+      dns_out="$(timeout 3 dig @"$gw" -x "${neigh[$key]}" +short +time=1 +tries=1 2>/dev/null | head -n 1)"
+      dns_out="${dns_out%.}"
+      host="$(clean_hostname "$dns_out" || true)"
+      [ -n "$host" ] || host='*'
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$key" "${neigh[$key]:-*}" "$host" connected
   done
 }
 

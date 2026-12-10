@@ -95,9 +95,10 @@ numbered`).
 
 Only currently connected devices are shown, read from the kernel's
 station table with addresses from the neighbour table. Device **names**
-come from dnsmasq leases — dnsmasq is required to see names (the flyout
-notes this by the list) — and are usually unavailable, so devices are
-labelled by MAC suffix instead.
+are resolved by asking dnsmasq over DNS (it answers reverse lookups from
+its DHCP leases) — dnsmasq is required to see names, as the flyout notes
+by the list — and devices that provide no name fall back to a MAC-suffix
+label.
 
 ## Troubleshooting
 
