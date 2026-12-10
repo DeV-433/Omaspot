@@ -106,6 +106,9 @@ Panel {
   // Set by a quick start from the bar (right click): announce it once it is up.
   property bool announceStart: false
   property var connectedDevices: []
+  // True only while the backend reports dnsmasq missing; controls the
+  // "names need dnsmasq" hint by the device list. Never gates the hotspot.
+  property bool namesNeedDnsmasq: false
   property var pasteJob: null
   property var pasteTargetField: null
   property string pasteSnapshot: ""
@@ -298,6 +301,14 @@ Panel {
     if (!interfacesProc.running) interfacesProc.running = true
   }
 
+  function refreshDnsmasqCheck() {
+    if (!dnsmasqCheckProc.running) dnsmasqCheckProc.running = true
+  }
+
+  function applyDnsmasqCheck(raw) {
+    namesNeedDnsmasq = Model.dnsmasqMissing(raw)
+  }
+
   // Reads the iw station table (plus neighbour-table addresses), so this
   // never needs polkit and never blocks on a prompt.
   function refreshClients() {
@@ -321,6 +332,7 @@ Panel {
   function refreshAll() {
     refreshStatus()
     refreshInterfaces()
+    refreshDnsmasqCheck()
     refreshClients()
   }
 
@@ -706,6 +718,12 @@ Panel {
     id: interfacesProc
     command: [root.backendPath, "interfaces"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyInterfaces(text) }
+  }
+
+  Process {
+    id: dnsmasqCheckProc
+    command: [root.backendPath, "doctor"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyDnsmasqCheck(text) }
   }
 
   Process {
@@ -1303,6 +1321,15 @@ Panel {
             fontSize: root.fontCaption
             text: "Connected devices"
             foreground: root.foreground
+          }
+          Text {
+            visible: root.namesNeedDnsmasq
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "· names need dnsmasq"
+            color: Commons.Color.muted
+            font.family: Style.font.family
+            font.pixelSize: root.fontCaption
           }
           Rectangle {
             id: countBadge

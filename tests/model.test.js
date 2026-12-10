@@ -80,6 +80,13 @@ test("parseClients validates fields and dedupes by mac", () => {
   assert.equal(clients[2].ip, "*")
 })
 
+test("dnsmasqMissing only fires on an explicit missing dnsmasq line", () => {
+  assert.equal(Model.dnsmasqMissing("ok\tdnsmasq\tdnsmasq\tblocking\n"), false)
+  assert.equal(Model.dnsmasqMissing("missing\tdnsmasq\tdnsmasq\tblocking\n"), true)
+  assert.equal(Model.dnsmasqMissing("missing\tnmcli\tnetworkmanager\tblocking\n"), false)
+  assert.equal(Model.dnsmasqMissing(""), false)
+})
+
 test("parseAsciiQr turns qrencode output into runs", () => {
   // Smallest geometry the parser accepts: 21 modules, 42 chars per line.
   const blank = " ".repeat(42)

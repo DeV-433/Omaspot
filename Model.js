@@ -249,6 +249,18 @@ function parseClients(raw) {
   return result
 }
 
+// Whether an `omaspotctl doctor` report says dnsmasq is missing. The
+// flyout uses this only to decide whether the "names need dnsmasq" hint
+// belongs by the device list; it never gates the hotspot itself.
+function dnsmasqMissing(raw) {
+  var lines = String(raw || "").replace(/\r/g, "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var fields = lines[i].split("\t")
+    if (fields[0] === "missing" && fields[1] === "dnsmasq") return true
+  }
+  return false
+}
+
 function validChannelForBand(band, value) {
   var channel = String(value)
   if (band === "2.4") return /^(1|2|3|4|5|6|7|8|9|10|11|12|13)$/.test(channel)
@@ -301,6 +313,7 @@ if (typeof module !== "undefined") {
     funIdleStop: funIdleStop,
     parseInterfaces: parseInterfaces,
     parseClients: parseClients,
+    dnsmasqMissing: dnsmasqMissing,
     parseAsciiQr: parseAsciiQr,
     qrRuns: qrRuns,
     validChannelForBand: validChannelForBand,
