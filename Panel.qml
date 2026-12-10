@@ -861,6 +861,18 @@ Panel {
   }
   Timer { id: saveTimer; interval: 400; repeat: false; onTriggered: root.saveState() }
   Timer { id: qrTimer; interval: 220; repeat: false; onTriggered: root.generateQr() }
+  // Self-healing repaint: a paint requested before the Canvas/window was
+  // ready can be consumed without drawing (observed on the first turn-on
+  // after boot), leaving a blank tile until the flyout was reopened.
+  // While a ready QR is unpainted, ask again periodically; paintedOk
+  // stops the loop as soon as one paint actually draws.
+  Timer {
+    id: qrRepaintTimer
+    interval: 300
+    repeat: true
+    running: root.opened && root.hotspotActive && root.qrReady && !qrPaint.paintedOk
+    onTriggered: qrPaint.requestPaint()
+  }
   Timer {
     id: secureStatePermissionTimer
     interval: 50
@@ -1054,13 +1066,17 @@ Panel {
               onModuleSizeChanged: requestPaint()
               onWidthChanged: requestPaint()
               onHeightChanged: requestPaint()
+              onVisibleChanged: if (visible) requestPaint()
               Component.onCompleted: requestPaint()
               Connections {
                 target: root
                 function onQrRunsChanged() { qrPaint.requestPaint() }
-                // Repaint on open: paints requested while the flyout was
+                // Repaint on open, deferred a frame so the window/layout
+                // has settled: paints requested while the flyout was
                 // closed may have run with no size, or never run at all.
-                function onOpenedChanged() { if (root.opened) qrPaint.requestPaint() }
+                function onOpenedChanged() {
+                  if (root.opened) Qt.callLater(function() { qrPaint.requestPaint() })
+                }
               }
             }
           }
