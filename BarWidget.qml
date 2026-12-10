@@ -8,16 +8,6 @@ BarWidget {
   moduleName: "io.github.devanshu.omaspot"
 
   readonly property string status: panelLoader.item ? panelLoader.item.status : "inactive"
-  // Surfaced from the panel so the bar warns before the flyout is even opened.
-  readonly property bool depsBlocked: panelLoader.item
-    ? panelLoader.item.depsBlocked === true : false
-  // The packages the dependency check found missing, for the tooltip.
-  readonly property string missingPackages: {
-    var list = panelLoader.item && panelLoader.item.missingBlocking ? panelLoader.item.missingBlocking : []
-    var names = []
-    for (var i = 0; i < list.length; i++) names.push(list[i].package)
-    return names.join(", ")
-  }
   readonly property int clients: panelLoader.item && panelLoader.item.connectedCount
     ? panelLoader.item.connectedCount : 0
   // Omaspot's own mark (BarMark.qml) rather than a stock Wi-Fi glyph, so it
@@ -26,16 +16,14 @@ BarWidget {
   readonly property string ssid: panelLoader.item && panelLoader.item.ssid
     ? panelLoader.item.ssid : "Omaspot"
   // Plain text in the bar's tooltip, so the network name is never read as markup.
-  readonly property string tooltip: root.depsBlocked ? "Omaspot needs " + (root.missingPackages || "a package") + " · click for the install command"
-    : root.status === "active"
+  readonly property string tooltip: root.status === "active"
       ? "Broadcasting " + root.ssid + " · "
         + (root.clients === 0 ? "no one joined yet"
           : root.clients === 1 ? "1 device joined" : root.clients + " devices joined")
     : root.status === "starting" ? "Omaspot is waking up…"
     : root.status === "stopping" ? "Omaspot is winding down…"
     : "Omaspot is napping · click to open, right-click to turn on"
-  readonly property string markMode: root.depsBlocked ? "blocked"
-    : root.status === "active" ? "on"
+  readonly property string markMode: root.status === "active" ? "on"
     : root.status === "starting" || root.status === "stopping" ? "busy"
     : "off"
 
