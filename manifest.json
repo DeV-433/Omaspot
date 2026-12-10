@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.devanshu.omaspot",
   "name": "Omaspot",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "author": "Devanshu",
   "license": "MIT",
   "description": "A compact Omarchy bar controller for a NetworkManager Wi-Fi hotspot.",
