@@ -230,8 +230,7 @@ Panel {
 
   // Omarchy's notifications draw the omarchy-glyph hint, tinted by the theme,
   // in the icon slot; without it the card falls back to the letter "O".
-  // The spot (a dot in a ring) matches the bar mark; errors take the same
-  // alert glyph as the flyout's error banner.
+  // Errors use the same alert glyph as the flyout banner.
   function notify(summary, body, glyph, expireMs, urgency) {
     notifyProc.command = ["notify-send", "--expire-time=" + expireMs, "--urgency=" + urgency,
       "--app-name=Omaspot", "--hint=string:omarchy-glyph:" + glyph, "--", Model.displayText(summary), Model.displayText(body)]
@@ -930,7 +929,7 @@ Panel {
         width: parent.width
         height: Math.max(headerIcon.height, headerLabels.implicitHeight, toggleControl.implicitHeight)
 
-        // The same "spot" as the bar icon, sized to the full height of the
+        // The same saucer as the bar icon, sized to the full height of the
         // title and status lines so it reads as their equal, not a bullet.
         BarMark {
           id: headerIcon
@@ -941,8 +940,10 @@ Panel {
           mode: root.hotspotActive ? "on"
             : root.busy ? "busy" : "off"
           clients: root.connectedCount
-          ink: root.hotspotActive || root.busy ? Commons.Color.accent : root.foreground
-          opacity: root.hotspotActive || root.busy ? 1.0 : 0.55
+          detailed: true
+          ink: root.foreground
+          signalColor: Commons.Color.accent
+          opacity: root.hotspotActive || root.busy ? 1.0 : 0.85
           motionEnabled: root.opened
         }
 

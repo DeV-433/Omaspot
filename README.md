@@ -10,8 +10,8 @@ and follows the Omarchy shell's theme.
 ## Features
 
 - One-click hotspot toggle from the bar
-- A bar icon that shows off, starting and broadcasting at a glance, with a
-  bead for each connected device
+- A tiny flying saucer that wakes up when you start the hotspot. Each of
+  its three beams turns into a light as devices join.
 - QR code to join and a list of connected devices while the hotspot is on
 - Optional automatic turn-off after 15 or 30 minutes with no device connected
 - Auto-detected Wi-Fi card and internet source
