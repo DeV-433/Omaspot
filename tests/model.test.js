@@ -150,3 +150,20 @@ test("funNotice speaks plainly for known errors", () => {
   assert.equal(unknown.summary, "Omaspot stubbed its toe")
   assert.match(unknown.body, /Something broke/)
 })
+
+test("only a confirmed empty scan can trigger idle shutdown", () => {
+  const device = "aa:bb:cc:dd:ee:ff\t*\tPhone\tconnected\n"
+  assert.deepEqual(Model.parseSnapshot("stations=0\n"), [])
+  for (const raw of ["", "stations=0", "stations=1\n", "stations=0\n" + device,
+                     "stations=1\nbad row\n", "stations=2\n" + device + device])
+    assert.equal(Model.parseSnapshot(raw), null)
+  assert.deepEqual(Model.parseSnapshot("stations=1\n" + device), Model.parseClients(device))
+})
+
+test("shared tooltip and notification text cannot contain markup", () => {
+  const ssid = '<img src="example">'
+  for (const value of [ssid, Model.funStarted(ssid, "5 GHz", "36").body,
+                       Model.funNotice(ssid, ssid, false).summary, Model.funNotice(ssid, ssid, false).body])
+    assert.doesNotMatch(Model.displayText(value), /[<>]/)
+  assert.equal(Model.displayText("Café & Co."), "Café & Co.")
+})

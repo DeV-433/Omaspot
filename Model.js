@@ -217,6 +217,20 @@ function qrRuns(rows) {
   return runs
 }
 
+// Require a complete station scan before allowing automatic shutdown.
+function parseSnapshot(raw) {
+  var header = /^stations=(\d+)\n/.exec(raw)
+  if (!header) return null
+  var rows = raw.slice(header[0].length)
+  var clients = parseClients(rows)
+  return clients.length === Number(header[1]) && (clients.length || !rows.trim()) ? clients : null
+}
+
+// Shared shell controls can interpret markup. Keep the actual SSID intact.
+function displayText(value) {
+  return String(value).replace(/</g, "‹").replace(/>/g, "›")
+}
+
 function parseClients(raw) {
   // Backend protocol: one device per line, tab separated, as
   // mac, ip, hostname, state. Every field is re-validated here so a malformed
@@ -313,6 +327,8 @@ if (typeof module !== "undefined") {
     funIdleStop: funIdleStop,
     parseInterfaces: parseInterfaces,
     parseClients: parseClients,
+    parseSnapshot: parseSnapshot,
+    displayText: displayText,
     dnsmasqMissing: dnsmasqMissing,
     parseAsciiQr: parseAsciiQr,
     qrRuns: qrRuns,
