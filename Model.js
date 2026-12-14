@@ -40,10 +40,10 @@ function parseState(raw) {
 
 function parseStatus(raw) {
   var lines = String(raw || "").trim().split(/\r?\n/)
-  var line = lines[0] || "inactive"
+  var line = lines[0] || ""
   var fields = line.split("\t")
   return {
-    state: fields[0] === "active" ? "active" : "inactive",
+    state: fields[0] === "active" || fields[0] === "inactive" ? fields[0] : "unknown",
     hotspotInterface: fields[1] || "",
     // The running AP's real channel and frequency, which can differ from the
     // saved band when it follows the Wi-Fi network it shares.
@@ -78,84 +78,42 @@ function parseError(raw) {
   }
 }
 
-// Desktop notifications speak in Omaspot's own voice. Each known error gets a
-// playful headline that still says what went wrong, and a playful body that
-// keeps the useful part (the fix, the command, the interface name). Bodies
-// stay within about two lines, which is all a notification card shows. The
-// flyout's banner keeps the plain wording.
-//
-// Each entry: [pattern on the plain title, headline, body]. A body may be a
-// function of (hint, title) for errors whose hint carries specifics.
-var FUN_NOTICES = [
-  [/can't host a hotspot/i, "This Wi-Fi card has stage fright",
-    "Its driver never learned access point mode. Some cards just aren't party people."],
-  [/channel isn't allowed/i, "That channel is a no-fly zone",
-    "Local radio rules say no. Set the channel to Auto, or try 2.4 GHz."],
-  [/radio refused/i, "The Wi-Fi radio gave a hard no",
-    "Wi-Fi might be off, or rfkill is sitting on it. Turn Wi-Fi on, or try 2.4 GHz."],
-  [/can't share the Wi-Fi it runs on/i, "Omaspot can't share the branch it's on",
-    "It can't pass along the Wi-Fi it's beaming on. Pick another internet source, like Ethernet."],
-  [/internet source isn't available|no active upstream/i, "Nothing to share but good vibes",
-    "There's no internet connection to pass around. Get online first, then try again."],
-  [/adapter not found|no wi-fi interface/i, "Your Wi-Fi adapter has left the building",
-    "It's not answering roll call. Is Wi-Fi switched on, and is the adapter plugged in?"],
-  [/already running/i, "Omaspot is already the life of the party",
-    "A hotspot is already running. One is plenty; two would just argue."],
-  [/stopped unexpectedly/i, "Omaspot fainted out of nowhere",
-    "No warning, no goodbye. Flip it back on and see if it sticks."],
-  [/exited before becoming active/i, "Omaspot tripped over its own antenna",
-    "It made it to the front door, then went back to bed. Try again?"],
-  [/couldn't start|could not start the hotspot/i, "Omaspot refuses to get out of bed",
-    "It hit snooze on the hotspot. Open Omaspot for the details."],
-  [/permission was denied|authorization was cancelled/i, "No password, no party",
-    "The password prompt got the cold shoulder, so the hotspot stayed home."],
-  [/did not stop|could not stop|could not request hotspot shutdown/i, "Omaspot won't go to bed",
-    "It's having way too much fun. Give it a moment, then try again."],
-  [/^hotspot stopped$/i, "Omaspot clocked out early",
-    "The hotspot stopped. Flip it back on whenever the crowd wants Wi-Fi again."],
-  [/QR code/i, "The QR code came out as modern art",
-    "Couldn't draw the join code. Turn the hotspot off and on to redraw it."],
-  [/restrict access to omaspot settings/i, "Omaspot couldn't lock its diary",
-    "The settings file (security key included) couldn't be made private to you."],
-]
-
-function funNotice(title, hint, hasLog) {
-  var plainTitle = String(title || "").trim()
-  var plainHint = String(hint || "").trim()
-  var summary = ""
-  var body = ""
-  for (var i = 0; summary === "" && i < FUN_NOTICES.length; i++) {
-    var entry = FUN_NOTICES[i]
-    if (!entry[0].test(plainTitle)) continue
-    summary = entry[1]
-    body = typeof entry[2] === "function" ? entry[2](plainHint, plainTitle) : entry[2]
+// Structured backend hints carry the actual interface, package or remedy.
+// Only supply a fallback when the backend sent a bare error.
+function errorNotice(title, hint, hasLog) {
+  var summary = String(title || "").trim() || "Hotspot operation failed"
+  var body = String(hint || "").trim()
+  if (!body) {
+    if (/^(Use a hotspot name|Hotspot name|Security key|Choose a valid Wi-Fi channel)/.test(summary)) {
+      body = summary
+      summary = "Check your hotspot settings"
+    } else if (/^A NetworkManager hotspot is already running on /.test(summary)) {
+      body = summary
+      summary = "Hotspot already on"
+    } else if (hasLog) {
+      body = "Open Omaspot and select Copy log for details."
+    } else {
+      body = "Open Omaspot to check the hotspot settings."
+    }
   }
-  if (summary === "") {
-    // Unknown error: a fun opener, then the plain facts.
-    summary = "Omaspot stubbed its toe"
-    body = plainHint !== "" ? plainTitle + "\n" + plainHint : plainTitle
-  }
-  // A report was kept: point at it when that still fits on the card's two
-  // lines. The flyout shows the Copy log button either way.
-  var logNote = " (Copy log has the juicy details.)"
-  if (hasLog && !/copy log/i.test(body) && body.length + logNote.length <= 92) body += logNote
   return { summary: summary, body: body }
 }
 
-// The idle auto-shutdown notice: the hotspot stopped itself, say so kindly.
-function funIdleStop(minutes) {
+function idleStopNotice(minutes) {
   return {
-    summary: "Omaspot turned itself off",
-    body: "No devices joined for " + minutes + " minutes, so the hotspot called it a night."
+    summary: "Hotspot turned off automatically",
+    body: "No devices were connected for " + minutes + " minutes."
   }
 }
 
-// The "it worked" notice for a quick start from the bar.
-function funStarted(ssid, bandLabel, channel) {
+function startedNotice(ssid, band, channel) {
+  var details = []
+  if (band) details.push(band + " GHz")
+  if (channel) details.push("channel " + channel)
   return {
-    summary: "Omaspot is live and beaming",
-    body: (ssid || "Omaspot") + " is up on " + bandLabel
-      + (channel ? ", channel " + channel : "") + ". Bring your friends, the Wi-Fi's on you."
+    summary: "Hotspot is on",
+    body: (ssid || "Omaspot") + (details.length ? " · " + details.join(" · ") : "")
+      + "\nOpen Omaspot to show the join code."
   }
 }
 
@@ -291,7 +249,7 @@ function utf8Length(text) {
 function validate(state) {
   var errors = []
   if (!state.ssid || state.ssid.length < 1 || utf8Length(state.ssid) > 32)
-    errors.push("Hotspot name must be 1–32 characters (emoji and accents count double or more)")
+    errors.push("Use a hotspot name of 1–32 bytes. Accents and emoji use more than one byte.")
   if (!state.password || state.password.length < 8 || state.password.length > 63)
     errors.push("Security key must be 8–63 characters")
   // A WPA passphrase is printable ASCII only; hostapd rejects anything else.
@@ -322,9 +280,9 @@ if (typeof module !== "undefined") {
     parseState: parseState,
     parseStatus: parseStatus,
     parseError: parseError,
-    funNotice: funNotice,
-    funStarted: funStarted,
-    funIdleStop: funIdleStop,
+    errorNotice: errorNotice,
+    startedNotice: startedNotice,
+    idleStopNotice: idleStopNotice,
     parseInterfaces: parseInterfaces,
     parseClients: parseClients,
     parseSnapshot: parseSnapshot,

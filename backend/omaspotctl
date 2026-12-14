@@ -141,41 +141,52 @@ fmt_error() {
 classify_failure() {
   local text="$1"
   FAIL_TITLE="$2"
-  FAIL_HINT="Copy the log to see exactly what NetworkManager reported."
-  case "$text" in
-    *"firewall: ufw rule failed (exit 126)"*|*"Error executing command as another user"*|*"polkit"*|*"authorization prompt was cancelled"*)
-      FAIL_TITLE="Permission was denied"
-      FAIL_HINT="The password prompt for the one-time firewall rules was cancelled or refused. Omaspot needs it once per Wi-Fi/upstream pair so phones can reach DHCP through UFW." ;;
-    *"failed to add the hotspot profile"*|*"Failed to add connection"*|*"access denied"*|*"not authorized"*|*"insufficient privileges"*)
-      FAIL_TITLE="Permission was denied"
-      FAIL_HINT="NetworkManager would not let Omaspot manage its hotspot profile. Try again from an unlocked desktop session." ;;
-    *"No module named 'gi'"*|*"No module named \"gi\""*|*"Python bindings are unavailable"*|*"cannot import name 'NM'"*)
-      FAIL_TITLE="NetworkManager's Python bindings are missing"
-      FAIL_HINT="Install them with: yay -S --needed python-gobject" ;;
-    *"cannot reach NetworkManager"*|*"NetworkManager is not running"*|*"Connection refused"*)
-      FAIL_TITLE="NetworkManager isn't answering"
-      FAIL_HINT="Start it with: sudo systemctl start NetworkManager" ;;
-    *"device does not support"*|*"does not support AP"*|*"no AP support"*|*"Access point mode"*|*"access-point"*)
-      FAIL_TITLE="This Wi-Fi card can't host a hotspot"
-      FAIL_HINT="Its driver does not support access point mode." ;;
-    *"No available device"*|*"no such device"*|*"device not found"*|*"Device not found"*)
-      FAIL_TITLE="Wi-Fi adapter not found"
-      FAIL_HINT="Check that Wi-Fi is enabled and the adapter is connected." ;;
-    *[Ww]ireless*disabled*|*[Ww]i-Fi*disabled*|*"rfkill"*|*"radio refused"*|*"Failed to run hostapd"*)
-      FAIL_TITLE="The Wi-Fi radio refused to start the hotspot"
-      FAIL_HINT="Wi-Fi may be off or blocked. Turn Wi-Fi on, or try 2.4 GHz." ;;
-    *"Invalid channel"*|*"invalid channel"*|*"channel not supported"*|*"Channel is not"*)
-      FAIL_TITLE="That channel isn't allowed here"
-      FAIL_HINT="Set the channel to Auto, or switch to 2.4 GHz, then try again." ;;
+  FAIL_HINT="Open Omaspot and select Copy log for the NetworkManager error."
+  # Match the cause before generic wrappers like "Failed to add connection".
+  case "${text,,}" in
+    *"firewall: ufw rule failed (exit 126)"*|*"error executing command as another user"*)
+      FAIL_TITLE="Firewall authorization was declined"
+      FAIL_HINT="Start the hotspot again and approve the UFW rules for this connection." ;;
+    *"firewall: ufw rule failed"*)
+      FAIL_TITLE="Could not apply hotspot firewall rules"
+      FAIL_HINT="Open Omaspot and select Copy log to see which UFW rule failed." ;;
+    *"no module named 'gi'"*|*'no module named "gi"'*|*"python bindings are unavailable"*|*"cannot import name 'nm'"*)
+      FAIL_TITLE="NetworkManager Python bindings are missing"
+      FAIL_HINT="Install them with yay -S --needed python-gobject" ;;
+    *"cannot reach networkmanager"*|*"networkmanager is not running"*|*"connection refused"*)
+      FAIL_TITLE="NetworkManager is unavailable"
+      FAIL_HINT="Check the service with systemctl status NetworkManager" ;;
+    *"timed out talking to networkmanager"*)
+      FAIL_TITLE="NetworkManager took too long to respond"
+      FAIL_HINT="Check the NetworkManager service and try again." ;;
+    *"access denied"*|*"not authorized"*|*"permission denied"*|*"insufficient privileges"*|*"authorization failed"*)
+      FAIL_TITLE="NetworkManager denied hotspot access"
+      FAIL_HINT="Try again from an unlocked desktop session with permission to manage connections." ;;
     *"dnsmasq"*"command not found"*|*"dnsmasq not found"*|*"failed to find dnsmasq"*)
       FAIL_TITLE="dnsmasq is missing"
-      FAIL_HINT="It gives connected devices their addresses. Install it with: yay -S --needed dnsmasq" ;;
-    *"supplicant took too long"*|*"Hotspot network creation took too long"*|*"Failed to start AP"*)
-      FAIL_TITLE="The Wi-Fi card couldn't switch to hotspot mode"
-      FAIL_HINT="Some cards refuse to be a station and an access point at the same time through NetworkManager. Disconnect Wi-Fi on this card first (ethernet upstream works), then try again." ;;
-    *"activation failed"*|*"Activation failed"*|*"connection activation"*)
-      FAIL_TITLE="The hotspot couldn't start"
-      FAIL_HINT="NetworkManager couldn't bring the hotspot up. Copy the log for its side of the story." ;;
+      FAIL_HINT="Install it with yay -S --needed dnsmasq so devices can get IP addresses." ;;
+    *"ip configuration could not be reserved"*|*"ip configuration could not be obtained"*)
+      FAIL_TITLE="Hotspot IP setup failed"
+      FAIL_HINT="Check that dnsmasq is installed. Use Copy log to inspect the NetworkManager error." ;;
+    *"invalid channel"*|*"channel not supported"*|*"channel is not"*)
+      FAIL_TITLE="Wi-Fi channel unavailable"
+      FAIL_HINT="Set Channel to Auto or try the 2.4 GHz band." ;;
+    *"does not support ap"*|*"no ap support"*|*"does not support access point"*|*"does not support access-point"*)
+      FAIL_TITLE="This Wi-Fi adapter cannot host a hotspot"
+      FAIL_HINT="Use an adapter with access point mode support." ;;
+    *wireless*disabled*|*wi-fi*disabled*|*"rfkill"*blocked*|*"radio refused"*)
+      FAIL_TITLE="Wi-Fi is disabled or blocked"
+      FAIL_HINT="Turn Wi-Fi on and check your laptop’s wireless switch." ;;
+    *"no available device"*|*"no such device"*|*"device not found"*|*"no suitable device"*)
+      FAIL_TITLE="No suitable Wi-Fi adapter is available"
+      FAIL_HINT="Check that Wi-Fi is on and NetworkManager manages the adapter." ;;
+    *"supplicant took too long"*|*"hotspot network creation took too long"*|*"failed to start ap"*)
+      FAIL_TITLE="Wi-Fi adapter could not start hotspot mode"
+      FAIL_HINT="Try Auto channel. If the adapter is connected to Wi-Fi, use Ethernet for internet access." ;;
+    *"failed to add the hotspot profile"*|*"failed to add connection"*|*"did not return the new profile"*)
+      FAIL_TITLE="NetworkManager could not create the hotspot profile" ;;
+    *"activation failed"*|*"connection activation"*)
+      FAIL_TITLE="NetworkManager could not activate the hotspot" ;;
   esac
 }
 
@@ -216,14 +227,15 @@ find_active_ap() {
   AP_INFO=''
   AP_DEVICE=''
   AP_IFACE=''
-  command -v nmcli >/dev/null 2>&1 || return 1
-  local device type state connection
+  # Exit 2 distinguishes an unavailable service from an inactive profile.
+  local device type state connection devices
+  devices="$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null)" || return 2
   while IFS=: read -r device type state connection; do
     [ -n "$device" ] || continue
     [ "$connection" = "$CON_ID" ] || continue
     AP_DEVICE="$device"
     break
-  done < <(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null)
+  done <<<"$devices"
   [ -n "$AP_DEVICE" ] || return 1
 
   AP_IFACE="$AP_DEVICE"
@@ -306,6 +318,9 @@ status() {
     # (NM's AP runs inside wpa_supplicant, so there is no hostapd pid).
     printf 'active\t%s\t0\t\t\t%s\n' "$AP_IFACE" "$(ap_channel "$AP_IFACE")"
     return 0
+  elif [[ $? == 2 ]]; then
+    printf 'unknown\n'
+    return 1
   fi
 
   if [ -e "$ACTIVE_MARKER" ]; then
@@ -346,8 +361,8 @@ fail_start() {
 }
 
 start_nm() {
-  need nmcli
-  need ip
+  command -v nmcli >/dev/null || die "$(fmt_error "nmcli is missing" "Install NetworkManager with yay -S --needed networkmanager")"
+  command -v ip >/dev/null || die "$(fmt_error "The ip command is missing" "Install it with yay -S --needed iproute2")"
   local wifi="$1"
   local upstream="$2"
   local band="$3"
@@ -359,11 +374,12 @@ start_nm() {
   IFS= read -r password || true
   if [ "$wifi" = auto ] || [ -z "$wifi" ]; then
     wifi="$(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null \
-      | awk -F: '$2 == "wifi" && $1 !~ /^p2p-/ && $3 != "unavailable" { print $1; exit }')"
+      | awk -F: '$2 == "wifi" && $1 !~ /^p2p-/ && $3 != "unavailable" { print $1; exit }')" \
+      || die "$(fmt_error "NetworkManager is unavailable" "Check the service with systemctl status NetworkManager")"
   fi
   local default_upstream=''
   default_upstream="$(auto_upstream_interface || true)"
-  [ -n "$wifi" ] || die "No Wi-Fi interface was detected"
+  [ -n "$wifi" ] || die "$(fmt_error "No Wi-Fi adapter is available" "Turn Wi-Fi on and check that NetworkManager can see your adapter.")"
   [ -n "$ssid" ] || die "Hotspot name is empty"
   # Wi-Fi counts the name in bytes, so measure bytes, not characters.
   [ "$(printf '%s' "$ssid" | wc -c)" -le 32 ] || die "Hotspot name is longer than 32 bytes"
@@ -386,14 +402,14 @@ start_nm() {
   # NetworkManager's shared mode NATs through the default route; there is
   # no per-connection choice of upstream interface. Refuse a mismatched
   # explicit choice instead of silently sharing the wrong connection.
+  [ -n "$default_upstream" ] || die "$(fmt_error "No default route to share" "Connect to a network with internet access and try again.")"
   if [ "$upstream" != auto ] && [ -n "$upstream" ]; then
     valid_iface "$upstream" || die "Invalid upstream interface name"
     if [ "$upstream" != "$default_upstream" ]; then
-      die "$(fmt_error "NetworkManager shares through the default route" \
-        "It would use ${default_upstream:-the current default route}, not $upstream. Set the internet source to Auto, or make $upstream the default route.")"
+      die "$(fmt_error "Internet source differs from the default route" \
+        "Set Internet source to Auto to share $default_upstream, or make $upstream the default route.")"
     fi
   fi
-  [ -n "$default_upstream" ] || die "$(fmt_error "No internet connection to share" "NetworkManager shares the default route, and none is up right now. Connect first, then try again.")"
 
   # Sharing Wi-Fi over Wi-Fi: most cards host the AP only on the channel
   # their own connection already uses. On Auto, request that band;
@@ -405,6 +421,8 @@ start_nm() {
 
   if find_active_ap; then
     die "A NetworkManager hotspot is already running on $AP_DEVICE"
+  elif [[ $? == 2 ]]; then
+    die "$(fmt_error "NetworkManager is unavailable" "Check the service with systemctl status NetworkManager")"
   fi
 
   local band_char channel_arg width
@@ -434,7 +452,7 @@ start_nm() {
   # disconnected first -- it is not the connection being shared.
   if iw dev "$wifi" link 2>/dev/null | grep -q '^Connected to'; then
     if [ "$default_upstream" = "$wifi" ]; then
-      die "$(fmt_error "The hotspot can't share the Wi-Fi it runs on" "NetworkManager cannot run a station and a hotspot on this card at once. Disconnect Wi-Fi, or plug in ethernet and share that instead.")"
+      die "$(fmt_error "Wi-Fi adapter already in use" "$wifi provides your internet connection. Make Ethernet the default route and try again.")"
     fi
     append_log "start: disconnecting station Wi-Fi on $wifi (same-card AP needs the radio free)"
     nmcli device disconnect "$wifi" >>"$LOG_FILE" 2>&1 || true
@@ -447,7 +465,7 @@ start_nm() {
   # profile needs no admin prompt in an active session.
   if nmcli -t -f NAME connection show 2>/dev/null | grep -Fxq -- "$CON_ID"; then
     if ! nmcli connection delete id "$CON_ID" >>"$LOG_FILE" 2>&1; then
-      fail_start "$password" "start: delete previous profile failed" "The hotspot couldn't start"
+      fail_start "$password" "start: delete previous profile failed" "Could not replace the previous hotspot profile"
       return 1
     fi
   fi
@@ -455,12 +473,12 @@ start_nm() {
   # Credentials go to the helper on stdin; nothing secret reaches argv.
   if ! printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$ssid" "$password" "$wifi" "$band_char" "$channel_arg" "$width" \
       | python3 "$BACKEND_DIR/nm-add-profile.py" "$CON_ID" >>"$LOG_FILE" 2>&1; then
-    fail_start "$password" "start: add profile failed (wifi=$wifi band=$band channel=$channel_arg)" "The hotspot couldn't start"
+    fail_start "$password" "start: add profile failed (wifi=$wifi band=$band channel=$channel_arg)" "Could not create the hotspot profile"
     return 1
   fi
 
   if ! ensure_firewall_rules "$wifi" "$default_upstream"; then
-    fail_start "$password" "start: firewall rules failed (wifi=$wifi upstream=$default_upstream)" "Permission was denied"
+    fail_start "$password" "start: firewall rules failed (wifi=$wifi upstream=$default_upstream)" "Could not apply hotspot firewall rules"
     return 1
   fi
 
@@ -533,7 +551,13 @@ stop_nm() {
   local want="$1"
   valid_iface "$want" || [ "$want" = auto ] || die "Invalid Wi-Fi interface name"
 
-  find_active_ap || { rm -f -- "$ACTIVE_MARKER" 2>/dev/null || true; return 0; }
+  local unavailable
+  unavailable="$(fmt_error "Could not verify hotspot shutdown" "Check that NetworkManager is running before trying again.")"
+  find_active_ap || {
+    [[ $? == 2 ]] && die "$unavailable"
+    rm -f -- "$ACTIVE_MARKER" 2>/dev/null || true
+    return 0
+  }
 
   # The profile id is unambiguous, so the interface argument (kept for
   # protocol compatibility) does not gate the stop.
@@ -542,7 +566,12 @@ stop_nm() {
   rc=$?
   [ -n "$out" ] && append_log "$out"
   if [ "$rc" -ne 0 ]; then
-    die "$(fmt_error "Could not stop the hotspot" "NetworkManager would not deactivate the Omaspot profile.")"
+    case "${out,,}" in
+      *"not authorized"*|*"permission denied"*|*"insufficient privileges"*)
+        die "$(fmt_error "NetworkManager denied hotspot shutdown" "Try again from a session with permission to manage connections.")" ;;
+      *)
+        die "$(fmt_error "Could not stop the hotspot" "NetworkManager could not deactivate the hotspot. Check the connection and retry.")" ;;
+    esac
   fi
   local waited=0
   while [ "$waited" -lt 40 ]; do
@@ -550,7 +579,11 @@ stop_nm() {
     sleep 0.25
     waited=$((waited + 1))
   done
-  find_active_ap && die "Hotspot did not stop"
+  if find_active_ap; then
+    die "$(fmt_error "Hotspot is still active" "NetworkManager still lists the hotspot on $AP_DEVICE. Try turning it off again.")"
+  elif [[ $? == 2 ]]; then
+    die "$unavailable"
+  fi
   rm -f -- "$ACTIVE_MARKER" 2>/dev/null || true
 }
 
@@ -703,6 +736,9 @@ doctor() {
   fi
   return 0
 }
+
+# Tests can source the classifier without dispatching a command.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 
 command_name="${1:-}"
 shift || true

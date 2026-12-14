@@ -34,3 +34,27 @@ if SCAN=failed backend/omaspotctl clients --snapshot > "$tmp/out"; then exit 1; 
 row=$'aa:bb:cc:dd:ee:ff\t*\t*\tconnected'
 [[ $(SCAN=joined backend/omaspotctl clients --snapshot) == $'stations=1\n'"$row" ]]
 [[ $(SCAN=joined backend/omaspotctl clients) == "$row" ]]
+
+# Service failures must not look like a clean stop or a missing adapter.
+printf '#!/bin/bash\nexit 8\n' > "$tmp/nmcli"
+[[ $(backend/omaspotctl status || true) == unknown ]]
+if backend/omaspotctl stop auto 2>"$tmp/error"; then exit 1; fi
+grep -q 'Could not verify hotspot shutdown' "$tmp/error"
+if backend/omaspotctl start auto auto 5 auto 0 </dev/null 2>"$tmp/error"; then exit 1; fi
+grep -q 'NetworkManager is unavailable' "$tmp/error"
+
+source backend/omaspotctl
+classify_failure "failed to add the hotspot profile: invalid settings" "Start failed"
+[[ $FAIL_TITLE == *"create the hotspot profile" ]]
+classify_failure "failed to add the hotspot profile: Not authorized" "Start failed"
+[[ $FAIL_TITLE == *"denied hotspot access" ]]
+classify_failure "firewall: ufw rule failed (exit 126)" "Start failed"
+[[ $FAIL_TITLE == *"authorization was declined" ]]
+classify_failure "firewall: ufw rule failed (exit 1)" "Start failed"
+[[ $FAIL_TITLE == *"apply hotspot firewall rules" ]]
+classify_failure "Connection activation failed: invalid channel for access-point" "Start failed"
+[[ $FAIL_HINT == *"Channel to Auto"* ]]
+classify_failure "Connection activation failed: failed to find dnsmasq" "Start failed"
+[[ $FAIL_HINT == *"yay -S --needed dnsmasq"* ]]
+classify_failure "NetworkManager Python bindings are unavailable" "Start failed"
+[[ $FAIL_HINT == *"python-gobject"* ]]
