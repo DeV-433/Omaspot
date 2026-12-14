@@ -25,7 +25,6 @@ Panel {
   property string liveBand: ""
   property string liveChannel: ""
   property string statusError: ""
-  property real lastStatusTickMs: 0
   property string errorMessage: ""
   // Why the last hotspot stopped on its own (suspend, link loss, create_ap
   // exiting). Unlike errorMessage it does not time out, so it is still there
@@ -57,6 +56,8 @@ Panel {
   readonly property int connectedCount: connectedDevices.length
   readonly property string heroMeta: status === "starting" ? "Starting…"
     : status === "stopping" ? "Stopping…"
+    : hotspotActive && !scanAvailable ? "On · Broadcasting"
+    : hotspotActive && connectedCount === 0 ? "On · Ready to join"
     : hotspotActive ? (connectedCount === 1 ? "On · 1 device connected" : "On · " + connectedCount + " devices connected")
     : "Off · Personal Wi-Fi hotspot"
   readonly property var cardChips: [
@@ -82,7 +83,7 @@ Panel {
   readonly property color hairline: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
   // The kit's controls look the same enabled or not, so settings that are
   // locked while the hotspot runs are dimmed to read as locked.
-  readonly property real settingsOpacity: settingsEditable ? 1 : 0.5
+  readonly property real settingsOpacity: settingsEditable ? 1 : 0.72
   property string ssid: "Omaspot"
   property string password: "omaspot123"
   property string band: "2.4"
@@ -115,11 +116,9 @@ Panel {
   property int pasteSnapshotCursor: -1
   property int pasteSnapshotSelectionStart: -1
   property int pasteSnapshotSelectionEnd: -1
-  // Poll scheduling: the one-second tick below decides when the next backend
-  // poll is due instead of fixed timers spawning a process whether or not
-  // anyone is looking. next*PollMs are the epoch-ms deadlines.
-  property real nextStatusPollMs: 0
-  property real nextClientsPollMs: 0
+  property bool scanAvailable: false
+  property int idleMinutesLeft: 0
+  property bool qrFailed: false
   // Last text actually written to the settings file, so a save that changes
   // nothing (a status transition, a debounced flush after an immediate one)
   // costs no write and no chmod.
@@ -173,6 +172,7 @@ Panel {
     upstream = state.upstream
     idleShutdown = state.idleShutdown
     settingsLoaded = true
+    scheduleQr()
     lastSavedText = stateText()
     if (upstreamOptions.length === 1 && upstream !== "auto")
       upstreamOptions = [{ value: "auto", label: "Auto-detect" }, { value: upstream, label: upstream + " · saved" }]
@@ -234,7 +234,7 @@ Panel {
   // alert glyph as the flyout's error banner.
   function notify(summary, body, glyph, expireMs, urgency) {
     notifyProc.command = ["notify-send", "--expire-time=" + expireMs, "--urgency=" + urgency,
-      "--app-name=Omaspot", "--hint=string:omarchy-glyph:" + glyph, summary, body]
+      "--app-name=Omaspot", "--hint=string:omarchy-glyph:" + glyph, "--", Model.displayText(summary), Model.displayText(body)]
     notifyProc.running = true
   }
 
@@ -276,24 +276,8 @@ Panel {
         : stopExitCode === 126 ? "Polkit authorization was cancelled" : "Could not stop the hotspot")
   }
 
-  // How often the hotspot state is worth a backend poll. While a start or
-  // stop is in flight the panel is watching for it, so poll briskly; with the
-  // flyout open, at the old cadence; closed, the bar mark only needs to catch
-  // an outside change or a death reasonably soon, and an idle machine should
-  // not fork a shell script every three seconds forever. Anything the user
-  // does directly (open, toggle, a process exiting) refreshes immediately.
-  function statusPollIntervalMs() {
-    if (root.busy || root.startPending) return 1000
-    if (root.opened) return 3000
-    return root.hotspotActive ? 10000 : 15000
-  }
-
-  function clientsPollIntervalMs() {
-    return root.opened ? 5000 : 10000
-  }
-
   function refreshStatus() {
-    nextStatusPollMs = Date.now() + statusPollIntervalMs()
+    statusTimer.restart()
     if (!statusProc.running) statusProc.running = true
   }
 
@@ -312,21 +296,32 @@ Panel {
   // Reads the iw station table (plus neighbour-table addresses), so this
   // never needs polkit and never blocks on a prompt.
   function refreshClients() {
-    nextClientsPollMs = Date.now() + clientsPollIntervalMs()
-    if (root.hotspotActive && !clientsProc.running) clientsProc.running = true
+    if (!hotspotActive) return
+    clientsTimer.restart()
+    if (!clientsProc.running) {
+      clientsProc.scanStarted = Date.now()
+      clientsProc.running = true
+    }
   }
 
   function applyClients(raw) {
-    var text = String(raw || "")
-    var clients = Model.parseClients(text)
-    // Every poll that sees a connected device renews the idle deadline,
-    // even when the list itself is unchanged (see the tick's idle check).
-    if (clients.length > 0) lastDeviceSeenMs = Date.now()
-    // An unchanged list must not reset the model: every assignment rebuilds
-    // the delegates and re-runs the count bindings, open or not.
-    if (text === lastClientsRaw) return
-    lastClientsRaw = text
-    connectedDevices = clients
+    if (!hotspotActive || clientsProc.scanStarted < lastDeviceSeenMs) return
+    var clients = raw === lastClientsRaw && scanAvailable ? connectedDevices : Model.parseSnapshot(raw)
+    scanAvailable = clients !== null
+    if (raw !== lastClientsRaw) {
+      lastClientsRaw = raw
+      connectedDevices = clients || []
+    }
+    // Decide only after this scan completes. A device joining at the deadline
+    // wins, and lost visibility starts a fresh grace period.
+    if (!scanAvailable || connectedCount > 0) lastDeviceSeenMs = Date.now()
+    if (!scanAvailable || connectedCount > 0 || idleShutdown === "off") return
+    idleMinutesLeft = Math.ceil(Number(idleShutdown) - (clientsProc.scanStarted - lastDeviceSeenMs) / 60000)
+    if (idleMinutesLeft <= 0) {
+      // Avoid repeated immediate stop attempts if NetworkManager refuses.
+      lastDeviceSeenMs = Date.now()
+      idleShutdownStop()
+    }
   }
 
   function refreshAll() {
@@ -340,6 +335,7 @@ Panel {
     var result = Model.parseStatus(raw)
     var previous = status
     if (startPending && result.state === "inactive") return
+    if (result.state === "inactive") announceStart = false
     // A poll that lands while a stop is still tearing the hotspot down sees it
     // running. Taking that as "active" would make the finished stop look like
     // the hotspot dying on its own.
@@ -363,24 +359,22 @@ Panel {
       scheduleQr()
       refreshClients()
     }
-    if (status === "inactive" && previous === "active") {
-      if (result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "")
-        showError("Hotspot stopped")
+    if (status === "inactive" && previous !== status) {
+      if (result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "") {
+        if (previous === "active") showError("Hotspot stopped")
+        if (previous === "starting") showError("The hotspot exited before becoming active")
+      }
       saveState()
       qrReady = false
+      qrFailed = false
       qrRuns = []
       qrSize = 0
       qrFor = ""
+      clientsTimer.stop()
       lastDeviceSeenMs = 0
-    }
-    if (status === "inactive" && (previous === "stopping" || previous === "starting")) {
-      if (previous === "starting" && result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "")
-        showError("The hotspot exited before becoming active")
-      saveState()
-    }
-    if (status !== "active" && connectedDevices.length > 0) {
-      connectedDevices = []
+      scanAvailable = false
       lastClientsRaw = ""
+      connectedDevices = []
     }
   }
 
@@ -468,30 +462,26 @@ Panel {
   }
 
   function scheduleQr() {
-    if (hotspotActive) qrTimer.restart()
+    if (opened && hotspotActive && settingsLoaded && !qrReady) qrTimer.restart()
   }
 
   function generateQr() {
-    if (!hotspotActive || qrProc.running) return
-    // Reopening the flyout while the same network is up must not redraw (and
-    // flicker) a code that is already on screen — but only if a paint
-    // actually drew it. A code generated while the flyout was closed can
-    // leave qrReady set with a Canvas that never painted (it may have run
-    // with a zero module size while hidden), which showed as a blank tile.
-    if (qrReady && qrPaint.paintedOk && qrFor === ssid + "\0" + password) return
-    qrReady = false
-    qrRuns = []
-    qrSize = 0
+    if (!opened || !hotspotActive || !settingsLoaded || qrProc.running || qrReady) return
+    qrFailed = false
+    qrFor = ssid + "\0" + password
     qrProc.running = true
   }
 
   function applyQr(raw) {
+    if (!hotspotActive || qrFor !== ssid + "\0" + password) {
+      scheduleQr()
+      return
+    }
     var result = Model.parseAsciiQr(raw)
     qrRuns = result.runs
     qrSize = result.size
     qrReady = qrSize > 0
-    qrFor = qrReady ? ssid + "\0" + password : ""
-    if (!qrReady) showError("Could not render the hotspot QR code")
+    qrFailed = !qrReady
   }
 
   function setUpstream(value) {
@@ -512,7 +502,6 @@ Panel {
     if (!Model.validChannelForBand(band, channel))
       channel = band === "5" ? "149" : "1"
     requestSaveState()
-    scheduleQr()
   }
 
   function setChannelMode(value) {
@@ -754,8 +743,8 @@ Panel {
     }
     onExited: function(code) {
       // A failed quick start is announced by its error, not as a success.
-      root.announceStart = false
       if (code !== 0) {
+        root.announceStart = false
         root.startPending = false
         root.status = "inactive"
         root.startExitCode = code
@@ -788,7 +777,11 @@ Panel {
       }
     }
     onExited: function(code) {
-      if (code !== 0) root.status = "active"
+      if (code !== 0) {
+        root.status = "active"
+        root.refreshClients()
+        root.scheduleQr()
+      }
       root.stopExitCode = code
       root.stopExited = true
       root.finishStop(false)
@@ -811,7 +804,8 @@ Panel {
 
   Process {
     id: clientsProc
-    command: [root.backendPath, "clients"]
+    property real scanStarted: 0
+    command: [root.backendPath, "clients", "--snapshot"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyClients(text) }
   }
 
@@ -847,35 +841,17 @@ Panel {
     }
   }
 
-  // One cheap tick drives both polls; the deadlines it checks are set by
-  // refreshStatus()/refreshClients(), so a direct refresh (open, toggle, a
-  // process exiting) also pushes the next scheduled poll out. A gap far
-  // longer than the tick means the machine suspended (or the shell stalled);
-  // refresh everything once, as before. The clients poll only ever runs
-  // while the hotspot is up, and the backend exits immediately otherwise.
+  // Changing the interval resets the timer. Opening the panel and finishing
+  // a start or stop also refresh immediately, independent of this cadence.
   Timer {
-    interval: 1000
-    repeat: true
-    running: true
-    onTriggered: {
-      var now = Date.now()
-      if (root.lastStatusTickMs > 0 && now - root.lastStatusTickMs > 8000) {
-        root.lastStatusTickMs = now
-        root.refreshAll()
-        return
-      }
-      root.lastStatusTickMs = now
-      if (now >= root.nextStatusPollMs) root.refreshStatus()
-      if (root.hotspotActive && now >= root.nextClientsPollMs) root.refreshClients()
-      // Idle auto-shutdown: nobody connected for the whole preset window.
-      // lastDeviceSeenMs is renewed by every clients poll that sees a
-      // device, and seeded at activation, so this only fires on a hotspot
-      // that has genuinely sat empty.
-      if (root.hotspotActive && !root.busy && root.idleShutdown !== "off"
-          && root.connectedCount === 0 && root.lastDeviceSeenMs > 0
-          && now - root.lastDeviceSeenMs >= (root.idleShutdown === "30" ? 30 : 15) * 60000)
-        root.idleShutdownStop()
-    }
+    id: statusTimer
+    interval: root.busy || root.startPending ? 1000 : root.opened ? 3000 : root.hotspotActive ? 10000 : 15000
+    onTriggered: root.refreshStatus()
+  }
+  Timer {
+    id: clientsTimer
+    interval: root.opened ? 5000 : 10000
+    onTriggered: root.refreshClients()
   }
   Timer { id: saveTimer; interval: 400; repeat: false; onTriggered: root.saveState() }
   Timer { id: qrTimer; interval: 220; repeat: false; onTriggered: root.generateQr() }
@@ -905,12 +881,12 @@ Panel {
   Component.onCompleted: {
     injectBar()
     ensureStateDir.running = true
-    refreshAll()
+    refreshStatus()
   }
 
   onOpenedChanged: if (opened) {
     refreshAll()
-    if (hotspotActive) scheduleQr()
+    scheduleQr()
   }
 
   KeyboardPanel {
@@ -1048,7 +1024,7 @@ Panel {
             id: qrCanvas
             anchors.centerIn: parent
             property int moduleSize: root.qrReady && root.qrSize > 0
-              ? Math.max(3, Math.floor((qrTile.width - Style.space(16)) / root.qrSize)) : 0
+              ? Math.max(1, Math.floor((qrTile.width - Style.space(16)) / root.qrSize)) : 0
             width: root.qrSize * moduleSize
             height: width
             color: "white"
@@ -1066,8 +1042,7 @@ Panel {
               id: qrPaint
               anchors.fill: parent
               property int moduleSize: qrCanvas.moduleSize
-              // True only after a paint that actually drew runs; generateQr's
-              // cache trusts qrReady only when this holds.
+              // Retry painting until the canvas has actually drawn runs.
               property bool paintedOk: false
               onPaint: {
                 paintedOk = false
@@ -1102,7 +1077,7 @@ Panel {
           Column {
             anchors.centerIn: parent
             spacing: Style.space(6)
-            visible: !(root.hotspotActive && root.qrReady)
+            visible: !(root.hotspotActive && (root.qrReady || root.qrFailed))
             Text {
               anchors.horizontalCenter: parent.horizontalCenter
               textFormat: Text.PlainText
@@ -1115,7 +1090,7 @@ Panel {
               // Breathes while the AP is coming up (or its code is still
               // drawing), like the bar mark's busy spot; still when off.
               SequentialAnimation on scale {
-                running: (root.busy || (root.hotspotActive && !root.qrReady))
+                running: (root.busy || (root.hotspotActive && !root.qrReady && !root.qrFailed))
                   && root.opened && Style.duration(1000) > 0
                 loops: Animation.Infinite
                 alwaysRunToEnd: true
@@ -1131,6 +1106,16 @@ Panel {
               font.family: Style.font.family
               font.pixelSize: root.fontCaption
             }
+          }
+          Button {
+            anchors.centerIn: parent
+            visible: root.hotspotActive && root.qrFailed
+            text: "Retry QR code"
+            iconText: "\u{f0450}"
+            bordered: true
+            foreground: root.foreground
+            fontSize: root.fontBodySmall
+            onClicked: root.generateQr()
           }
         }
 
@@ -1191,7 +1176,8 @@ Panel {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: root.hotspotActive ? "Scan the code with a phone camera to join."
+            text: root.hotspotActive && root.qrFailed ? "QR unavailable. Check that qrencode is installed, then retry."
+              : root.hotspotActive ? "Scan the code with a phone camera to join."
               : root.status === "starting" ? "Bringing the access point up…"
               : root.status === "stopping" ? "Shutting the access point down…"
               : "Turn on to share this network and its QR code."
@@ -1368,7 +1354,11 @@ Panel {
           width: parent.width
           visible: root.connectedDevices.length === 0
           textFormat: Text.PlainText
-          text: "Nothing has joined yet."
+          text: !root.scanAvailable ? "Waiting for device information…"
+            : root.idleShutdown === "off" ? "Waiting for devices to join…"
+            : root.idleMinutesLeft <= 1 ? "No devices · Turning off within a minute"
+            : "No devices · Turning off in " + root.idleMinutesLeft + " min"
+          wrapMode: Text.Wrap
           color: Commons.Color.muted
           font.family: Style.font.family
           font.pixelSize: root.fontCaption
@@ -1606,9 +1596,7 @@ Panel {
       // On Auto the backend follows the band of the Wi-Fi network being
       // shared, which can differ from the band selected above.
       Text {
-        visible: root.channelMode === "auto"
-        opacity: root.settingsOpacity
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        visible: root.channelMode === "auto" && root.settingsEditable
         x: root.settingsLabelWidth + Style.space(10)
         width: parent.width - x
         textFormat: Text.PlainText

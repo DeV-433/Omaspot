@@ -97,11 +97,20 @@ The rules persist across reboots and are left in place when the hotspot
 stops; remove them any time with `sudo ufw delete` (see `sudo ufw status
 numbered`).
 
+### Joining and automatic turn-off
+
+Open the panel to generate a QR code. If the code is unavailable, check that
+`qrencode` is installed and click **Retry QR code**. The hotspot keeps running.
+
+With **Idle off** set to 15 or 30 minutes, the panel shows the time remaining
+while the hotspot is empty. Omaspot checks the device list again before
+turning off. If it cannot read the list, it resets the idle timer.
+
 ### Device list
 
 Only currently connected devices are shown, read from the kernel's
-station table with addresses from the neighbour table. Device **names**
-are resolved by asking dnsmasq over DNS (it answers reverse lookups from
+station table using `iw`, with addresses from the neighbour table. Device **names**
+are resolved using `dig` to ask dnsmasq over DNS (it answers reverse lookups from
 its DHCP leases) — dnsmasq is required to see names — and devices that
 provide no name fall back to a MAC-suffix label.
 

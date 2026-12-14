@@ -1,4 +1,5 @@
 import QtQuick
+import "Model.js" as Model
 import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
@@ -17,8 +18,9 @@ BarWidget {
     ? panelLoader.item.ssid : "Omaspot"
   // Plain text in the bar's tooltip, so the network name is never read as markup.
   readonly property string tooltip: root.status === "active"
-      ? "Broadcasting " + root.ssid + " · "
-        + (root.clients === 0 ? "no one joined yet"
+      ? "Broadcasting " + Model.displayText(root.ssid) + " · "
+        + (panelLoader.item && !panelLoader.item.scanAvailable ? "device count unavailable"
+          : root.clients === 0 ? "no one joined yet"
           : root.clients === 1 ? "1 device joined" : root.clients + " devices joined")
     : root.status === "starting" ? "Omaspot is waking up…"
     : root.status === "stopping" ? "Omaspot is winding down…"

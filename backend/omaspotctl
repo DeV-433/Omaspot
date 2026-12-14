@@ -46,8 +46,10 @@ ACTIVE_MARKER="$RUN_DIR/was-active"
 # reboots, so this marker only ever needs to be rewritten when the pair
 # changes; deleting it forces the rules to be re-added on next start.
 FIREWALL_MARKER="$RUN_DIR/firewall-rules"
-PLUGIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
-BACKEND_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# Avoid spawning dirname and subshells on every background poll.
+BACKEND_DIR="${BASH_SOURCE[0]%/*}"
+[[ $BACKEND_DIR != "${BASH_SOURCE[0]}" ]] || BACKEND_DIR=.
+PLUGIN_DIR="$BACKEND_DIR/.."
 
 # Set by find_active_ap: the device NetworkManager reports for our profile,
 # and the interface that is actually in AP mode (the two differ when NM
@@ -211,6 +213,7 @@ print_error_report() {
 # True while our profile is active. Sets AP_DEVICE (the NetworkManager
 # device) and AP_IFACE (the interface actually in AP mode).
 find_active_ap() {
+  AP_INFO=''
   AP_DEVICE=''
   AP_IFACE=''
   command -v nmcli >/dev/null 2>&1 || return 1
@@ -225,14 +228,17 @@ find_active_ap() {
 
   AP_IFACE="$AP_DEVICE"
   if command -v iw >/dev/null 2>&1; then
-    local info found
-    info="$(iw dev "$AP_DEVICE" info 2>/dev/null || true)"
-    if ! grep -q 'type[[:space:]]*AP' <<<"$info"; then
+    local found
+    AP_INFO="$(iw dev "$AP_DEVICE" info 2>/dev/null || true)"
+    if [[ ! $AP_INFO =~ type[[:space:]]*AP([[:space:]]|$) ]]; then
       # NetworkManager put the AP on a virtual interface of its own; find
       # AP-mode interfaces by scanning every phy's interface list.
       found="$(iw dev 2>/dev/null \
         | awk '/^\tInterface / { name = $2 } /^\t\ttype[[:space:]]*AP([[:space:]]|$)/ { print name; exit }')"
-      [ -n "$found" ] && AP_IFACE="$found"
+      if [ -n "$found" ]; then
+        AP_IFACE="$found"
+        AP_INFO=''
+      fi
     fi
   fi
   return 0
@@ -243,7 +249,7 @@ find_active_ap() {
 ap_channel() {
   command -v iw >/dev/null 2>&1 || return 0
   local info line word channel freq _rest
-  info="$(iw dev "$1" info 2>/dev/null || true)"
+  info="${AP_INFO:-$(iw dev "$1" info 2>/dev/null || true)}"
   while IFS= read -r line; do
     read -r word channel freq _rest <<<"$line"
     [ "$word" = channel ] || continue
@@ -588,13 +594,18 @@ clients() {
   local -a neigh_words=()
   declare -A associated=() neigh=()
 
-  if command -v iw >/dev/null 2>&1; then
-    while IFS= read -r station_line; do
-      read -r station_word mac _rest <<<"$station_line"
-      [ "$station_word" = Station ] || continue
-      valid_mac "$mac" || continue
-      associated["${mac,,}"]=1
-    done < <(iw dev "$iface" station dump 2>/dev/null)
+  # A failed station query must never count as an empty hotspot.
+  local stations
+  stations="$(iw dev "$iface" station dump 2>/dev/null)" || return 1
+  while IFS= read -r station_line; do
+    read -r station_word mac _rest <<<"$station_line"
+    [ "$station_word" = Station ] || continue
+    valid_mac "$mac" || return 1
+    associated["${mac,,}"]=1
+  done <<<"$stations"
+  # Only the panel requests a confirmed scan. Preserve plain clients output.
+  if [[ ${1:-} == --snapshot ]]; then
+    printf 'stations=%s\n' "${#associated[@]}"
   fi
   [ "${#associated[@]}" -eq 0 ] && return 0
 
@@ -620,7 +631,9 @@ clients() {
   # dnsmasq's own address on this interface is its DNS listen address;
   # reverse lookups there resolve lease hostnames without file access.
   local gw='' dns_out host
-  gw="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk '{print $4}' | head -n 1 | cut -d/ -f1)"
+  if (( ${#neigh[@]} )) && command -v dig >/dev/null 2>&1; then
+    gw="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk 'NR == 1 {split($4,a,"/"); print a[1]}')"
+  fi
 
   local -a ordered=()
   mapfile -t ordered < <(printf '%s\n' "${!associated[@]}" | sort)
@@ -699,7 +712,9 @@ case "$command_name" in
   doctor) [ "$#" -eq 0 ] || die "doctor expects no arguments"; doctor ;;
   start) [ "$#" -eq 5 ] || die "start expects wifi, upstream, band, channel mode, channel"; start_nm "$@" ;;
   stop) [ "$#" -eq 1 ] || die "stop expects a Wi-Fi interface"; stop_nm "$1" ;;
-  clients) [ "$#" -eq 0 ] || die "clients expects no arguments"; clients ;;
+  clients)
+    [[ $# == 0 || ( $# == 1 && $1 == --snapshot ) ]] || die "clients expects [--snapshot]"
+    clients "$@" ;;
   qr) qr ;;
   *) die "Unknown command: $command_name" ;;
 esac
