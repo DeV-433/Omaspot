@@ -138,17 +138,34 @@ test("replaceTextRange applies bounded edits and rejects bad ones", () => {
   assert.equal(Model.replaceTextRange("abc", 0, 0, "\n", 10, false), null)
 })
 
-test("funIdleStop explains the automatic turn-off", () => {
-  const notice = Model.funIdleStop(15)
-  assert.equal(notice.summary, "Omaspot turned itself off")
-  assert.match(notice.body, /No devices joined for 15 minutes/)
+test("idle shutdown describes the actual idle window", () => {
+  for (const minutes of [15, 30]) {
+    const notice = Model.idleStopNotice(minutes)
+    assert.match(notice.summary, /turned off automatically/)
+    assert.equal(notice.body, "No devices were connected for " + minutes + " minutes.")
+  }
 })
 
-test("funNotice speaks plainly for known errors", () => {
-  assert.match(Model.funNotice("Could not render the hotspot QR code", "", false).summary, /modern art/)
-  const unknown = Model.funNotice("Something broke", "Try the thing", false)
-  assert.equal(unknown.summary, "Omaspot stubbed its toe")
-  assert.match(unknown.body, /Something broke/)
+test("start notices only include live radio details", () => {
+  const notice = Model.startedNotice("Home", "5", "36")
+  assert.equal(notice.summary, "Hotspot is on")
+  assert.match(notice.body, /Home · 5 GHz · channel 36/)
+  assert.doesNotMatch(Model.startedNotice("Home", "", "").body, /GHz|channel/)
+})
+
+test("structured errors keep the diagnosis and specific remedy, even with a report", () => {
+  for (const [summary, body] of [
+    ["Permission was denied", "Check your NetworkManager permissions."],
+    ["Internet source differs from the default route", "Set Internet source to Auto to share eth0."],
+    ["dnsmasq is missing", "Install it with yay -S --needed dnsmasq"],
+    ["New backend failure", "Try this specific fix."]
+  ]) {
+    const info = Model.parseError("omaspot: " + summary + "||" + body)
+    assert.deepEqual(Model.errorNotice(info.title, info.hint, true), { summary, body })
+  }
+  assert.match(Model.errorNotice("Profile creation failed", "", true).body, /Copy log/)
+  assert.doesNotMatch(Model.errorNotice("Profile creation failed", "", false).body, /Copy log/)
+  assert.match(Model.errorNotice("Security key must be 8–63 characters", "", false).body, /8–63/)
 })
 
 test("only a confirmed empty scan can trigger idle shutdown", () => {
@@ -162,8 +179,14 @@ test("only a confirmed empty scan can trigger idle shutdown", () => {
 
 test("shared tooltip and notification text cannot contain markup", () => {
   const ssid = '<img src="example">'
-  for (const value of [ssid, Model.funStarted(ssid, "5 GHz", "36").body,
-                       Model.funNotice(ssid, ssid, false).summary, Model.funNotice(ssid, ssid, false).body])
+  for (const value of [ssid, Model.startedNotice(ssid, "5", "36").body,
+                       Model.errorNotice(ssid, ssid, false).summary, Model.errorNotice(ssid, ssid, false).body])
     assert.doesNotMatch(Model.displayText(value), /[<>]/)
   assert.equal(Model.displayText("Café & Co."), "Café & Co.")
+})
+
+test("failed status checks never report the hotspot as off", () => {
+  for (const raw of ["", "unknown\n", "unexpected output"])
+    assert.equal(Model.parseStatus(raw).state, "unknown")
+  assert.equal(Model.parseStatus("inactive\n").state, "inactive")
 })

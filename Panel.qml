@@ -106,6 +106,7 @@ Panel {
   property bool startPending: false
   // Set by a quick start from the bar (right click): announce it once it is up.
   property bool announceStart: false
+  property int pendingIdleMinutes: 0
   property var connectedDevices: []
   // True only while the backend reports dnsmasq missing; controls the
   // "names need dnsmasq" hint by the device list. Never gates the hotspot.
@@ -218,8 +219,7 @@ Panel {
     // The banner already says it while the flyout is open; a desktop
     // notification is only for errors that happen out of sight.
     if (!root.opened) {
-      // A playful headline as the card's title, the practical hint as its body.
-      var notice = Model.funNotice(info.title, info.hint, errorReport !== "")
+      var notice = Model.errorNotice(info.title, info.hint, errorReport !== "")
       root.notify(notice.summary, notice.body, "\u{f0028}", 15000, "normal")
     }
     // An error with a log stays until dismissed or the next action, so it is
@@ -260,7 +260,7 @@ Panel {
     startExited = false
     startFinishTimer.stop()
     showError(startStderr !== "" ? startStderr
-      : startExitCode === 126 ? "Polkit authorization was cancelled" : "Could not start the hotspot",
+      : startExitCode === 126 ? "Could not run the hotspot backend||Check that omaspotctl is executable." : "Could not start the hotspot",
       startReport)
   }
 
@@ -269,16 +269,16 @@ Panel {
     if (!force && !stopErrDone) return
     stopExited = false
     stopFinishTimer.stop()
-    // A stop that succeeded may still print a note (nothing to stop, a
-    // recycled pid); only a failed one is worth showing.
     if (stopExitCode !== 0)
       showError(stopStderr !== "" ? stopStderr
-        : stopExitCode === 126 ? "Polkit authorization was cancelled" : "Could not stop the hotspot")
+        : stopExitCode === 126 ? "Could not run the hotspot backend||Check that omaspotctl is executable." : "Could not stop the hotspot")
   }
 
   function refreshStatus() {
     statusTimer.restart()
-    if (!statusProc.running) statusProc.running = true
+    if (startPending || stopProc.running || statusProc.running) return
+    statusProc.obsolete = false
+    statusProc.running = true
   }
 
   function refreshInterfaces() {
@@ -332,14 +332,30 @@ Panel {
   }
 
   function applyStatus(raw) {
+    // A poll started before an action cannot confirm its outcome.
+    if (statusProc.obsolete || startPending || stopProc.running) return
     var result = Model.parseStatus(raw)
+    if (result.state === "unknown") {
+      if (statusError === "" && busy && !opened) {
+        var action = status === "starting" ? "startup" : "shutdown"
+        root.notify("Could not confirm hotspot " + action, "Check that NetworkManager is running.",
+          "\u{f0028}", 15000, "normal")
+      }
+      statusError = "Hotspot status unavailable||Check that NetworkManager is running."
+      return
+    }
+    statusError = ""
     var previous = status
-    if (startPending && result.state === "inactive") return
     if (result.state === "inactive") announceStart = false
-    // A poll that lands while a stop is still tearing the hotspot down sees it
-    // running. Taking that as "active" would make the finished stop look like
-    // the hotspot dying on its own.
-    if (status === "stopping" && stopProc.running && result.state === "active") return
+    if (previous === "stopping" && result.state === "active" && !result.reason)
+      showError("Hotspot is still active||NetworkManager still lists the hotspot. Try turning it off again.")
+    if (pendingIdleMinutes > 0) {
+      if (result.state === "inactive" && !result.shutdown && !result.reason && !opened) {
+        var stopped = Model.idleStopNotice(pendingIdleMinutes)
+        root.notify(stopped.summary, stopped.body, "\u{f0432}", 6000, "low")
+      }
+      pendingIdleMinutes = 0
+    }
     status = result.state
     // Sent only on the poll that noticed the hotspot went away.
     if (result.reason !== "") showError(result.reason, result.report)
@@ -352,7 +368,7 @@ Panel {
       lastDeviceSeenMs = Date.now()
       if (announceStart) {
         announceStart = false
-        var started = Model.funStarted(ssid, bandLabel, liveChannel)
+        var started = Model.startedNotice(ssid, liveBand, liveChannel)
         root.notify(started.summary, started.body, "\u{f043e}", 6000, "low")
       }
       saveState()
@@ -361,8 +377,8 @@ Panel {
     }
     if (status === "inactive" && previous !== status) {
       if (result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "") {
-        if (previous === "active") showError("Hotspot stopped")
-        if (previous === "starting") showError("The hotspot exited before becoming active")
+        if (previous === "active") showError("Hotspot is off||NetworkManager no longer lists the hotspot as active. Open Omaspot to restart it.")
+        if (previous === "starting") showError("Hotspot did not stay on||Check the Wi-Fi adapter and try starting the hotspot again.")
       }
       saveState()
       qrReady = false
@@ -407,6 +423,7 @@ Panel {
     startExited = false
     startOutDone = false
     startErrDone = false
+    statusProc.obsolete = true
     status = "starting"
     startPending = true
     saveState()
@@ -425,6 +442,7 @@ Panel {
     stopStderr = ""
     stopExited = false
     stopErrDone = false
+    statusProc.obsolete = true
     status = "stopping"
     saveState()
     // The backend deactivates its own NetworkManager profile by id, so
@@ -439,12 +457,8 @@ Panel {
   // settings unlocking) is announcement enough.
   function idleShutdownStop() {
     if (!hotspotActive || busy || idleShutdown === "off") return
-    var minutes = idleShutdown === "30" ? 30 : 15
+    pendingIdleMinutes = opened ? 0 : Number(idleShutdown)
     stopHotspot()
-    if (!root.opened) {
-      var notice = Model.funIdleStop(minutes)
-      root.notify(notice.summary, notice.body, "\u{f0432}", 6000, "low")
-    }
   }
 
   // Right click on the bar icon: turn the hotspot on without opening the
@@ -686,21 +700,15 @@ Panel {
     command: ["chmod", "0600", root.statePath]
     onExited: function(code) {
       if (code !== 0 && root.settingsLoaded)
-        root.showError("Could not restrict access to Omaspot settings")
+        root.showError("Hotspot settings may be readable by others||Check the permissions on the Omaspot settings file. It contains your Wi-Fi key.")
     }
   }
 
   Process {
     id: statusProc
+    property bool obsolete: false
     command: [root.backendPath, "status"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyStatus(text) }
-    stderr: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var message = String(text || "").trim()
-        if (message !== "") root.statusError = message
-      }
-    }
   }
 
   Process {
@@ -778,6 +786,7 @@ Panel {
     }
     onExited: function(code) {
       if (code !== 0) {
+        root.pendingIdleMinutes = 0
         root.status = "active"
         root.refreshClients()
         root.scheduleQr()
@@ -845,7 +854,7 @@ Panel {
   // a start or stop also refresh immediately, independent of this cadence.
   Timer {
     id: statusTimer
-    interval: root.busy || root.startPending ? 1000 : root.opened ? 3000 : root.hotspotActive ? 10000 : 15000
+    interval: root.busy && !root.statusError ? 1000 : root.opened ? 3000 : root.hotspotActive ? 10000 : 15000
     onTriggered: root.refreshStatus()
   }
   Timer {
