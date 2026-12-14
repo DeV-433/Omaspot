@@ -929,8 +929,7 @@ Panel {
         width: parent.width
         height: Math.max(headerIcon.height, headerLabels.implicitHeight, toggleControl.implicitHeight)
 
-        // The same saucer as the bar icon, sized to the full height of the
-        // title and status lines so it reads as their equal, not a bullet.
+        // Align the signal mark with the full two-line heading.
         BarMark {
           id: headerIcon
           anchors.left: parent.left
@@ -940,7 +939,6 @@ Panel {
           mode: root.hotspotActive ? "on"
             : root.busy ? "busy" : "off"
           clients: root.connectedCount
-          detailed: true
           ink: root.foreground
           signalColor: Commons.Color.accent
           opacity: root.hotspotActive || root.busy ? 1.0 : 0.85

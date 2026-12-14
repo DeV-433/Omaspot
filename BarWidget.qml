@@ -20,11 +20,11 @@ BarWidget {
   readonly property string tooltip: root.status === "active"
       ? "Broadcasting " + Model.displayText(root.ssid) + " · "
         + (panelLoader.item && !panelLoader.item.scanAvailable ? "device count unavailable"
-          : root.clients === 0 ? "no one joined yet"
-          : root.clients === 1 ? "1 device joined" : root.clients + " devices joined")
-    : root.status === "starting" ? "Omaspot is waking up…"
-    : root.status === "stopping" ? "Omaspot is winding down…"
-    : "Omaspot is napping · click to open, right-click to turn on"
+          : root.clients === 0 ? "no devices connected"
+          : root.clients === 1 ? "1 device connected" : root.clients + " devices connected")
+    : root.status === "starting" ? "Starting hotspot…"
+    : root.status === "stopping" ? "Stopping hotspot…"
+    : "Hotspot off · Click to open, right-click to turn on"
   readonly property string markMode: root.status === "active" ? "on"
     : root.status === "starting" || root.status === "stopping" ? "busy"
     : "off"

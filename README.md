@@ -10,9 +10,9 @@ and follows the Omarchy shell's theme.
 ## Features
 
 - One-click hotspot toggle from the bar
-- A tiny flying saucer that wakes up when you start the hotspot. The bar
-  shows one dot per connected device, up to three. Open the flyout for
-  the exact count.
+- A signal icon with a dash when off, a dot when broadcasting, and one
+  vertical bar per connected device, up to three. The flyout shows the
+  exact count.
 - QR code to join and a list of connected devices while the hotspot is on
 - Optional automatic turn-off after 15 or 30 minutes with no device connected
 - Auto-detected Wi-Fi card and internet source
