@@ -119,12 +119,14 @@ Rectangle {
         id: beam
         required property int index
         readonly property int side: index - 1
-        // Fill from the centre, then left and right.
-        readonly property bool joined: mark.lights >= [2, 1, 3][index]
-        x: 12 + side * 5.5
-        y: 17.5 - Math.abs(side)
-        rotation: -side * 26
-        visible: mark.awake
+        // At bar size, a ray looks too much like a dot. Once a device
+        // joins, give the whole lower row to evenly spaced lights.
+        readonly property bool countRow: !mark.detailed && mark.lights > 0
+        readonly property bool joined: countRow || mark.lights >= [2, 1, 3][index]
+        x: countRow ? 12 + (index - (mark.lights - 1) / 2) * 8 : 12 + side * 5.5
+        y: countRow ? 20.8 : 17.5 - Math.abs(side)
+        rotation: countRow ? 0 : -side * 26
+        visible: mark.awake && (!countRow || index < mark.lights)
         opacity: mark.launching ? 0.6 : 1
         SequentialAnimation on scale {
           running: mark.launching && mark.moving
@@ -148,10 +150,11 @@ Rectangle {
           }
         }
         Shape {
-          y: 3.8
+          y: beam.countRow ? 0 : 3.8
+          scale: beam.countRow ? 1.45 : 1
+          transformOrigin: Item.TopLeft
           preferredRendererType: Shape.CurveRenderer
           visible: beam.joined
-
           ShapePath {
             strokeWidth: 0
             strokeColor: "transparent"
