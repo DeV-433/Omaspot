@@ -12,6 +12,9 @@ Rectangle {
   property color ink: Commons.Color.foreground
   property color signalColor: ink
   property bool motionEnabled: true
+  property bool flyout: false
+
+  readonly property string arcs: "M7.7 2.42 A10.5 10.5 0 0 0 7.7 21.58 M16.3 2.42 A10.5 10.5 0 0 1 16.3 21.58"
 
   readonly property bool live: mode === "on"
   readonly property bool busy: mode === "busy"
@@ -22,10 +25,22 @@ Rectangle {
   color: "transparent"
   clip: true
   Item {
+    id: dial
     anchors.centerIn: parent
     width: 24
     height: 24
     scale: mark.width / 24
+
+    // Let the two arcs settle into position when the flyout opens.
+    // Rotate the wrapper so the busy spinner keeps its own rotation.
+    NumberAnimation on rotation {
+      running: mark.flyout && mark.moving
+      onStopped: dial.rotation = 0
+      from: -26
+      to: 0
+      duration: Style.duration(260)
+      easing.type: Easing.OutCubic
+    }
 
     // The 10.5-unit radius and 3-unit stroke share one 24-unit circle
     // across every client count. Only transitions turn the ring.
@@ -52,8 +67,34 @@ Rectangle {
         strokeColor: mark.ink
         strokeWidth: 3
         capStyle: ShapePath.RoundCap
-        PathSvg {
-          path: "M7.1 2.72 A10.5 10.5 0 0 0 7.1 21.28 M16.9 2.72 A10.5 10.5 0 0 1 16.9 21.28"
+        PathSvg { path: mark.arcs }
+      }
+    }
+
+    // A second pair of arcs travels out from the live signal. Keep the
+    // bar static and release the extra shape when the flyout closes.
+    Loader {
+      anchors.fill: parent
+      active: mark.flyout && mark.moving && mark.live
+      sourceComponent: Component {
+        Shape {
+          preferredRendererType: Shape.CurveRenderer
+          property real progress: 0
+          readonly property real startScale: [0.42, 0.52, 0.64, 0.76][mark.count]
+          scale: startScale + (1 - startScale) * progress
+          opacity: 0.65 * (1 - progress)
+          ShapePath {
+            strokeWidth: 1.6
+            strokeColor: mark.signalColor
+            fillColor: "transparent"
+            capStyle: ShapePath.RoundCap
+            PathSvg { path: mark.arcs }
+          }
+          SequentialAnimation on progress {
+            loops: Animation.Infinite
+            NumberAnimation { from: 0; to: 1; duration: Style.duration(280); easing.type: Easing.OutCubic }
+            PauseAnimation { duration: Style.duration(2800) }
+          }
         }
       }
     }
@@ -89,7 +130,7 @@ Rectangle {
             : !mark.live ? "M9 12 H15"
             : mark.count === 0 ? "M12 11.95 V12.05"
             : mark.count === 1 ? "M12 8 V16"
-            : mark.count === 2 ? "M9 10 V14 M15 8 V16"
+            : mark.count === 2 ? "M9 8.5 V15.5 M15 8.5 V15.5"
             : "M7 10.5 V13.5 M12 7 V17 M17 10.5 V13.5"
         }
       }

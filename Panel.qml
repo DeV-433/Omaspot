@@ -942,6 +942,7 @@ Panel {
           ink: root.foreground
           signalColor: Commons.Color.accent
           opacity: root.hotspotActive || root.busy ? 1.0 : 0.85
+          flyout: true
           motionEnabled: root.opened
         }
 
