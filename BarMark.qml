@@ -1,151 +1,165 @@
 import QtQuick
+import QtQuick.Shapes
 import qs.Commons
 import qs.Commons as Commons
 
-// Omaspot's bar mark: "the spot". A dot you broadcast from.
-//
-//   on       solid spot inside a ring; every few seconds a ripple runs from
-//            the spot out to the ring; each connected device is a bead riding
-//            the ring (up to three), creeping round a little with each ripple
-//   busy     solid spot breathing, ring at half strength: starting/stopping
-//   off      a small spot inside a faint ring: asleep
-//
-// The bar draws this at about 12px, so the still silhouette carries the state
-// (big bright spot and ring = on, small spot in a faint ring = off) and motion only adds life on top. Every state
-// keeps the ring, faint or not, so the mark takes the same room in the bar
-// whatever it is doing.
-//
-// The root is a fixed transparent Rectangle so the bar measures the mark by
-// its box, not by the moving parts; otherwise the icon would rescale as the
-// ripple grows. Motion is a short pulse on a timer, not a loop, so the bar is
-// not redrawn every frame for as long as the hotspot runs. It stops entirely
-// when animations are turned off (Style.duration returns 0).
+// A tiny saucer. Its pilot sleeps at a tilt, levels out for takeoff and
+// beams a signal down to three landing lights, one per connected device.
 Rectangle {
   id: mark
 
   property string mode: "off"
   property int clients: 0
   property color ink: Commons.Color.foreground
-  // The flyout's copy of this mark sets this false while the flyout is
-  // closed: an invisible ripple (or breathing spot) still costs frames.
+  property color signalColor: ink
+  property bool detailed: false
   property bool motionEnabled: true
 
-  readonly property bool animate: Style.duration(1000) > 0
-  readonly property real unit: width / 24
-  readonly property bool isOn: mode === "on"
-  readonly property bool lit: mode === "on" || mode === "busy"
-  readonly property int beads: isOn ? Math.min(clients, 3) : 0
-  readonly property real ringSize: width * 0.9
-  readonly property real stroke: Math.max(1, unit * 2.4)
-  readonly property real spotSize: width * 0.42
-  readonly property real beadSize: Math.max(3, unit * 6)
-  // On the ring, but never past the mark's box, or the bar would rescale it.
-  readonly property real beadReach: Math.min((ringSize - stroke) / 2, (width - beadSize) / 2)
+  readonly property bool flying: mode === "on"
+  readonly property bool launching: mode === "busy"
+  readonly property bool awake: flying || launching
+  readonly property bool moving: visible && motionEnabled && Style.duration(180) > 0
+  readonly property int lights: flying ? Math.min(3, clients) : 0
 
-  // 0..1 progress of the ripple (1 = finished, invisible), and the beads'
-  // angle in degrees.
-  property real phase: 1
-  property real orbit: 0
-  readonly property bool pulsing: isOn && animate && visible && motionEnabled
-
+  // Keep the optical bounds fixed as the saucer moves. Omarchy measures
+  // all descendants of a custom icon to scale it into the status slot.
   color: "transparent"
+  clip: true
 
-  function pulse() {
-    if (!pulsing) return
-    ripple.restart()
-    if (beads > 0) {
-      orbit = orbit % 360
-      creep.from = orbit
-      creep.to = orbit + 40
-      creep.restart()
+  Item {
+    width: 24
+    height: 24
+    anchors.centerIn: parent
+    scale: mark.width / 24
+
+    Item {
+      width: 24
+      height: 16
+      y: mark.awake ? 0 : 4
+      rotation: mark.awake ? 0 : -14
+      Behavior on y { enabled: mark.moving; NumberAnimation { duration: Style.duration(240); easing.type: Easing.OutCubic } }
+      Behavior on rotation { enabled: mark.moving; NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+
+      // The two compound paths punch the pilot's eyes and the
+      // row of windows through to the real background, even on glass bars.
+      Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          strokeColor: "transparent"
+          strokeWidth: 0
+          fillColor: mark.ink
+          fillRule: ShapePath.OddEvenFill
+          PathSvg {
+            path: "M4.7 8 C5 3.2 7.6 0.8 12 0.8 C16.4 0.8 19 3.2 19.3 8 Q12 6 4.7 8 Z"
+              + (mark.awake
+                ? " M8 4 A1.25 1.65 0 1 0 10.5 4 A1.25 1.65 0 1 0 8 4 Z"
+                + " M13.5 4 A1.25 1.65 0 1 0 16 4 A1.25 1.65 0 1 0 13.5 4 Z"
+                : " M7.6 3.8 Q9.2 5 10.8 3.8 L10.8 5.2 Q9.2 6.6 7.6 5.2 Z"
+                + " M13.2 3.8 Q14.8 5 16.4 3.8 L16.4 5.2 Q14.8 6.6 13.2 5.2 Z")
+          }
+        }
+        ShapePath {
+          strokeColor: "transparent"
+          strokeWidth: 0
+          fillColor: mark.ink
+          fillRule: ShapePath.OddEvenFill
+          PathSvg {
+            path: "M0.2 11.8 C0.2 7.5 23.8 7.5 23.8 11.8 C23.8 13.6 17 15.6 12 15.6 C7 15.6 0.2 13.6 0.2 11.8 Z"
+              + (mark.detailed
+                ? " M3 11.7 a1 1 0 1 0 2 0 a1 1 0 1 0 -2 0"
+                + " M6.7 12.1 a1.1 1.1 0 1 0 2.2 0 a1.1 1.1 0 1 0 -2.2 0"
+                + " M10.7 12.3 a1.3 1.3 0 1 0 2.6 0 a1.3 1.3 0 1 0 -2.6 0"
+                + " M15.1 12.1 a1.1 1.1 0 1 0 2.2 0 a1.1 1.1 0 1 0 -2.2 0"
+                + " M19 11.7 a1 1 0 1 0 2 0 a1 1 0 1 0 -2 0"
+                : " M4 11.8 a1.4 1.2 0 1 0 2.8 0 a1.4 1.2 0 1 0 -2.8 0"
+                + " M10.4 12.2 a1.6 1.4 0 1 0 3.2 0 a1.6 1.4 0 1 0 -3.2 0"
+                + " M17.2 11.8 a1.4 1.2 0 1 0 2.8 0 a1.4 1.2 0 1 0 -2.8 0")
+          }
+        }
+      }
     }
-  }
 
-  onPulsingChanged: if (pulsing) pulse()
-
-  Timer {
-    interval: 6000
-    repeat: true
-    running: mark.pulsing
-    onTriggered: mark.pulse()
-  }
-
-  NumberAnimation {
-    id: ripple
-    target: mark
-    property: "phase"
-    from: 0
-    to: 1
-    duration: 2200
-    easing.type: Easing.OutSine
-  }
-  NumberAnimation {
-    id: creep
-    target: mark
-    property: "orbit"
-    duration: 2200
-    easing.type: Easing.InOutSine
-  }
-
-  // The ring: the broadcast range. Faint while asleep, half strength while
-  // busy, full when on.
-  Rectangle {
-    anchors.centerIn: parent
-    width: mark.ringSize
-    height: width
-    radius: width / 2
-    color: "transparent"
-    border.width: mark.stroke
-    border.color: mark.ink
-    opacity: mark.isOn ? 1 : mark.lit ? 0.45 : 0.3
-  }
-
-  // The ripple: leaves the spot and fades as it reaches the ring.
-  Rectangle {
-    visible: mark.isOn && mark.phase < 1
-    anchors.centerIn: parent
-    width: mark.spotSize + (mark.ringSize - mark.spotSize) * mark.phase
-    height: width
-    radius: width / 2
-    color: "transparent"
-    border.width: Math.max(1, mark.unit * 1.8)
-    border.color: mark.ink
-    opacity: 0.75 * (1 - mark.phase)
-  }
-
-  // The spot: full size when lit, a small ember when asleep. (A hollow spot
-  // blurs into a blob at bar size, so size carries the difference.)
-  Rectangle {
-    anchors.centerIn: parent
-    width: mark.lit ? mark.spotSize : mark.width * 0.24
-    height: width
-    radius: width / 2
-    color: mark.ink
-
-    SequentialAnimation on scale {
-      running: mark.mode === "busy" && mark.animate && mark.visible && mark.motionEnabled
-      loops: Animation.Infinite
-      alwaysRunToEnd: true
-      NumberAnimation { from: 1; to: 0.62; duration: 560; easing.type: Easing.InOutSine }
-      NumberAnimation { from: 0.62; to: 1; duration: 560; easing.type: Easing.InOutSine }
+    // A four-point star sits in the space above the lowered wing.
+    Shape {
+      id: star
+      x: 0.3
+      y: mark.awake ? 0.5 : 3.8
+      width: 5
+      height: 5
+      preferredRendererType: Shape.CurveRenderer
+      visible: mark.detailed || !mark.awake
+      // Give the pilot a little acknowledgement when the guest count changes.
+      Connections {
+        target: mark
+        function onClientsChanged() {
+          if (mark.detailed && mark.flying && mark.moving) twinkle.restart()
+        }
+      }
+      NumberAnimation {
+        id: twinkle
+        target: star
+        property: "rotation"
+        from: -90
+        to: 0
+        duration: Style.duration(260)
+        easing.type: Easing.OutCubic
+      }
+      ShapePath {
+        strokeWidth: 0
+        strokeColor: "transparent"
+        fillColor: mark.flying ? mark.signalColor : mark.ink
+        PathSvg { path: "M2.5 0 Q2.8 2.2 5 2.5 Q2.8 2.8 2.5 5 Q2.2 2.8 0 2.5 Q2.2 2.2 2.5 0" }
+      }
     }
-  }
 
-  // One bead per connected device, sitting on the ring and evenly spaced.
-  // Solid and larger than the ring's stroke, so at bar size it reads as a dot
-  // on the ring rather than a break in it.
-  Repeater {
-    model: mark.beads
-    Rectangle {
-      required property int index
-      readonly property real angle: (mark.orbit + index * 360 / Math.max(1, mark.beads) - 45) * Math.PI / 180
-      readonly property real reach: mark.beadReach
-      width: mark.beadSize
-      height: width
-      radius: width / 2
-      color: mark.ink
-      x: mark.width / 2 + Math.cos(angle) * reach - width / 2
-      y: mark.height / 2 + Math.sin(angle) * reach - height / 2
+    Repeater {
+      model: 3
+      Item {
+        id: beam
+        required property int index
+        readonly property int side: index - 1
+        // Fill from the centre, then left and right.
+        readonly property bool joined: mark.lights >= [2, 1, 3][index]
+        x: 12 + side * 5.5
+        y: 17.5 - Math.abs(side)
+        rotation: -side * 26
+        visible: mark.awake
+        opacity: mark.launching ? 0.6 : 1
+        SequentialAnimation on scale {
+          running: mark.launching && mark.moving
+          loops: Animation.Infinite
+          PauseAnimation { duration: Style.duration(beam.index * 90) }
+          NumberAnimation { from: 1; to: 0.3; duration: Style.duration(170); easing.type: Easing.OutCubic }
+          NumberAnimation { to: 1; duration: Style.duration(210); easing.type: Easing.OutCubic }
+          PauseAnimation { duration: Style.duration((2 - beam.index) * 90) }
+          onStopped: beam.scale = 1
+        }
+        Shape {
+          visible: !beam.joined
+          preferredRendererType: Shape.CurveRenderer
+          ShapePath {
+            strokeColor: mark.signalColor
+            strokeWidth: mark.detailed ? 1.8 : 2.7
+            capStyle: ShapePath.RoundCap
+            startX: 0
+            startY: 1
+            PathLine { x: 0; y: mark.launching ? 2 : 4.6 }
+          }
+        }
+        Shape {
+          y: 3.8
+          preferredRendererType: Shape.CurveRenderer
+          visible: beam.joined
+
+          ShapePath {
+            strokeWidth: 0
+            strokeColor: "transparent"
+            fillColor: mark.signalColor
+            PathSvg { path: "M-2.2 0 a2.2 2.2 0 1 0 4.4 0 a2.2 2.2 0 1 0 -4.4 0" }
+          }
+        }
+      }
     }
   }
 }
