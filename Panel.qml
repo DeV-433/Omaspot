@@ -14,6 +14,15 @@ import "Model.js" as Model
 
 Panel {
   id: root
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+    function idleBody(minutes) {
+      return tn("notice.idleBody", minutes).arg(Commons.I18n.formatNumber(minutes))
+    }
+    function channelLabel(channel) { return t("notice.channel").arg(channel) }
+    function startedBody(network) { return t("notice.startedBody").arg(network) }
+  }
   moduleName: "io.github.devanshu.omaspot"
   manageIpc: false
 
@@ -54,19 +63,19 @@ Panel {
   readonly property string bandLabel: shownBand === "5" ? "5 GHz" : "2.4 GHz"
   // The backend reports currently connected devices only.
   readonly property int connectedCount: connectedDevices.length
-  readonly property string heroMeta: status === "starting" ? "Starting…"
-    : status === "stopping" ? "Stopping…"
-    : hotspotActive && !scanAvailable ? "On · Broadcasting"
-    : hotspotActive && connectedCount === 0 ? "On · Ready to join"
-    : hotspotActive ? (connectedCount === 1 ? "On · 1 device connected" : "On · " + connectedCount + " devices connected")
-    : "Off · Personal Wi-Fi hotspot"
+  readonly property string heroMeta: status === "starting" ? strings.t("ui.starting.progress")
+    : status === "stopping" ? strings.t("ui.stopping.progress")
+    : hotspotActive && !scanAvailable ? strings.t("ui.on.broadcasting")
+    : hotspotActive && connectedCount === 0 ? strings.t("ui.on.ready.to.join")
+    : hotspotActive ? strings.tn("status.connected", connectedCount).arg(Commons.I18n.formatNumber(connectedCount))
+    : strings.t("status.off")
   readonly property var cardChips: [
     bandLabel,
-    hotspotActive && liveChannel !== "" ? "Channel " + liveChannel
-      : channelMode === "manual" ? "Channel " + channel : "Auto channel",
+    hotspotActive && liveChannel !== "" ? strings.t("network.channel").arg(liveChannel)
+      : channelMode === "manual" ? strings.t("network.channel").arg(channel) : strings.t("ui.auto.channel"),
     // The internet source, on or off: hotspotInterface is the Wi-Fi adapter
     // hosting the hotspot, which would read as the connection being shared.
-    upstream === "auto" ? "Auto source" : "via " + upstream
+    upstream === "auto" ? strings.t("ui.auto.source") : strings.t("network.via").arg(upstream)
   ]
   readonly property real settingsLabelWidth: Style.space(64)
   // The flyout's type runs one step above the kit defaults; the headline a
@@ -96,7 +105,7 @@ Panel {
   // Epoch-ms of the last clients poll that saw a connected device (the
   // activation time until the first such poll). 0 while off or unknown.
   property real lastDeviceSeenMs: 0
-  property var upstreamOptions: [{ value: "auto", label: "Auto-detect" }]
+  property var upstreamOptions: [{ value: "auto", label: strings.t("ui.auto.detect") }]
   property bool settingsLoaded: false
   property bool qrReady: false
   // Dark runs of the QR code, from Model.qrRuns.
@@ -137,9 +146,9 @@ Panel {
   readonly property bool busy: status === "starting" || status === "stopping"
   readonly property bool hotspotActive: status === "active"
   readonly property bool settingsEditable: !hotspotActive && !busy
-  readonly property string statusLabel: status === "active" ? "Active"
-    : status === "starting" ? "Starting…"
-    : status === "stopping" ? "Stopping…" : "Inactive"
+  readonly property string statusLabel: status === "active" ? strings.t("ui.active")
+    : status === "starting" ? strings.t("ui.starting.progress")
+    : status === "stopping" ? strings.t("ui.stopping.progress") : strings.t("ui.inactive")
   // The flyout sits on the popup surface, not the bar. The bar's text color can
   // be dark (a transparent bar over a light wallpaper), which vanishes here.
   readonly property color foreground: Commons.Color.popups.text
@@ -176,7 +185,7 @@ Panel {
     scheduleQr()
     lastSavedText = stateText()
     if (upstreamOptions.length === 1 && upstream !== "auto")
-      upstreamOptions = [{ value: "auto", label: "Auto-detect" }, { value: upstream, label: upstream + " · saved" }]
+      upstreamOptions = [{ value: "auto", label: strings.t("ui.auto.detect") }, { value: upstream, label: strings.t("network.saved").arg(upstream) }]
   }
 
   function stateText() {
@@ -211,7 +220,7 @@ Panel {
   // report: the backend's diagnostic report for this error, if it sent one.
   function showError(message, report) {
     var clean = String(message || "").replace(/^omaspot:\s*/i, "").trim()
-    if (clean === "") clean = "The hotspot operation failed"
+    if (clean === "") clean = strings.t("ui.the.hotspot.operation.failed")
     var info = Model.parseError(clean)
     errorMessage = clean
     errorReport = String(report || "").trim()
@@ -219,7 +228,7 @@ Panel {
     // The banner already says it while the flyout is open; a desktop
     // notification is only for errors that happen out of sight.
     if (!root.opened) {
-      var notice = Model.errorNotice(info.title, info.hint, errorReport !== "")
+      var notice = Model.errorNotice(strings, info.title, info.hint, errorReport !== "")
       root.notify(notice.summary, notice.body, "\u{f0028}", 15000, "normal")
     }
     // An error with a log stays until dismissed or the next action, so it is
@@ -259,7 +268,7 @@ Panel {
     startExited = false
     startFinishTimer.stop()
     showError(startStderr !== "" ? startStderr
-      : startExitCode === 126 ? "Could not run the hotspot backend||Check that omaspotctl is executable." : "Could not start the hotspot",
+      : startExitCode === 126 ? strings.t("error.backend") : strings.t("error.start"),
       startReport)
   }
 
@@ -270,11 +279,10 @@ Panel {
     stopFinishTimer.stop()
     if (stopExitCode !== 0)
       showError(stopStderr !== "" ? stopStderr
-        : stopExitCode === 126 ? "Could not run the hotspot backend||Check that omaspotctl is executable." : "Could not stop the hotspot")
+        : stopExitCode === 126 ? strings.t("error.backend") : strings.t("error.stop"))
   }
 
   function refreshStatus() {
-    statusTimer.restart()
     if (startPending || stopProc.running || statusProc.running) return
     statusProc.obsolete = false
     statusProc.running = true
@@ -336,21 +344,21 @@ Panel {
     var result = Model.parseStatus(raw)
     if (result.state === "unknown") {
       if (statusError === "" && busy && !opened) {
-        var action = status === "starting" ? "startup" : "shutdown"
-        root.notify("Could not confirm hotspot " + action, "Check that NetworkManager is running.",
+        var message = status === "starting" ? strings.t("notice.startUnknown") : strings.t("notice.stopUnknown")
+        root.notify(message, strings.t("error.networkManager"),
           "\u{f0028}", 15000, "normal")
       }
-      statusError = "Hotspot status unavailable||Check that NetworkManager is running."
+      statusError = strings.t("error.status")
       return
     }
     statusError = ""
     var previous = status
     if (result.state === "inactive") announceStart = false
     if (previous === "stopping" && result.state === "active" && !result.reason)
-      showError("Hotspot is still active||NetworkManager still lists the hotspot. Try turning it off again.")
+      showError(strings.t("error.stillActive"))
     if (pendingIdleMinutes > 0) {
       if (result.state === "inactive" && !result.shutdown && !result.reason && !opened) {
-        var stopped = Model.idleStopNotice(pendingIdleMinutes)
+        var stopped = Model.idleStopNotice(strings, pendingIdleMinutes)
         root.notify(stopped.summary, stopped.body, "\u{f0432}", 6000, "low")
       }
       pendingIdleMinutes = 0
@@ -367,7 +375,7 @@ Panel {
       lastDeviceSeenMs = Date.now()
       if (announceStart) {
         announceStart = false
-        var started = Model.startedNotice(ssid, liveBand, liveChannel)
+        var started = Model.startedNotice(strings, ssid, liveBand, liveChannel)
         root.notify(started.summary, started.body, "\u{f043e}", 6000, "low")
       }
       saveState()
@@ -376,8 +384,8 @@ Panel {
     }
     if (status === "inactive" && previous !== status) {
       if (result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "") {
-        if (previous === "active") showError("Hotspot is off||NetworkManager no longer lists the hotspot as active. Open Omaspot to restart it.")
-        if (previous === "starting") showError("Hotspot did not stay on||Check the Wi-Fi adapter and try starting the hotspot again.")
+        if (previous === "active") showError(strings.t("error.stopped"))
+        if (previous === "starting") showError(strings.t("error.activation"))
       }
       saveState()
       qrReady = false
@@ -393,16 +401,23 @@ Panel {
     }
   }
 
+  property string interfaceSnapshot: ""
+  Connections {
+    target: strings
+    function onStringsChanged() { root.applyInterfaces(root.interfaceSnapshot) }
+  }
+
   function applyInterfaces(raw) {
+    interfaceSnapshot = raw
     var parsed = Model.parseInterfaces(raw)
-    var options = [{ value: "auto", label: "Auto-detect" }]
+    var options = [{ value: "auto", label: strings.t("ui.auto.detect") }]
     for (var i = 0; i < parsed.length; i++) options.push(parsed[i])
     if (upstream !== "auto") {
       var found = false
       for (var j = 0; j < options.length; j++) {
         if (options[j].value === upstream) found = true
       }
-      if (!found) options.push({ value: upstream, label: upstream + " · unavailable" })
+      if (!found) options.push({ value: upstream, label: strings.t("network.unavailable").arg(upstream) })
     }
     var optionsJson = JSON.stringify(options)
     if (optionsJson === lastUpstreamOptionsJson) return
@@ -411,7 +426,7 @@ Panel {
   }
 
   function startHotspot() {
-    var errors = Model.validate({ ssid: ssid, password: password, band: band, channelMode: channelMode, channel: channel })
+    var errors = Model.validate(strings, { ssid: ssid, password: password, band: band, channelMode: channelMode, channel: channel })
     if (errors.length > 0) {
       showError(errors.join(" · "))
       return
@@ -631,7 +646,7 @@ Panel {
     if (!root.opened || !root.settingsEditable || root.pasteJob) return
     var job = pasteJobComponent.createObject(root)
     if (!job) {
-      root.showError("Could not start bounded clipboard paste")
+      root.showError(strings.t("paste.startFailed"))
       return
     }
 
@@ -660,15 +675,15 @@ Panel {
     root.cancelPendingPaste()
 
     if (current && exitCode !== 0) {
-      root.showError("Paste failed, timed out, exceeded the size limit, or wl-clipboard is unavailable")
+      root.showError(strings.t("paste.failed"))
     } else if (current && clipboardText.length >= 256) {
-      root.showError("Clipboard text is too large for this field")
+      root.showError(strings.t("paste.tooLarge"))
     } else if (current && clipboardText !== "") {
       var start = field.selectionStart
       var end = field.selectionEnd
       if (start < 0 || end < 0 || start === end) start = end = field.cursorPosition
       if (!root.replaceFieldText(field, start, end, clipboardText))
-        root.showError("Clipboard text is too long or invalid for this field")
+        root.showError(strings.t("paste.invalid"))
     }
 
     Qt.callLater(function() { job.destroy() })
@@ -699,7 +714,7 @@ Panel {
     command: ["chmod", "0600", root.statePath]
     onExited: function(code) {
       if (code !== 0 && root.settingsLoaded)
-        root.showError("Hotspot settings may be readable by others||Check the permissions on the Omaspot settings file. It contains your Wi-Fi key.")
+        root.showError(strings.t("error.permissions"))
     }
   }
 
@@ -853,6 +868,9 @@ Panel {
   // a start or stop also refresh immediately, independent of this cadence.
   Timer {
     id: statusTimer
+    // Check once on load and after actions. No wakeups while closed and off.
+    repeat: true
+    running: root.opened || root.hotspotActive || root.busy
     interval: root.busy && !root.statusError ? 1000 : root.opened ? 3000 : root.hotspotActive ? 10000 : 15000
     onTriggered: root.refreshStatus()
   }
@@ -1103,14 +1121,14 @@ Panel {
                   && root.opened && Style.duration(1000) > 0
                 loops: Animation.Infinite
                 alwaysRunToEnd: true
-                NumberAnimation { from: 1; to: 0.88; duration: 560; easing.type: Easing.InOutSine }
-                NumberAnimation { from: 0.88; to: 1; duration: 560; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 1; to: 0.88; duration: Style.duration(240); easing.type: Easing.OutCubic }
+                NumberAnimation { from: 0.88; to: 1; duration: Style.duration(240); easing.type: Easing.OutCubic }
               }
             }
             Text {
               anchors.horizontalCenter: parent.horizontalCenter
               textFormat: Text.PlainText
-              text: root.hotspotActive ? "Generating…" : root.busy ? root.statusLabel : "Off"
+              text: root.hotspotActive ? strings.t("ui.generating.progress") : root.busy ? root.statusLabel : strings.t("ui.off")
               color: Commons.Color.muted
               font.family: Style.font.family
               font.pixelSize: root.fontCaption
@@ -1119,7 +1137,7 @@ Panel {
           Button {
             anchors.centerIn: parent
             visible: root.hotspotActive && root.qrFailed
-            text: "Retry QR code"
+            text: strings.t("ui.retry.qr.code")
             iconText: "\u{f0450}"
             bordered: true
             foreground: root.foreground
@@ -1142,7 +1160,7 @@ Panel {
             spacing: Style.space(2)
             PanelSectionHeader {
               fontSize: root.fontCaption
-              text: "Network"
+              text: strings.t("ui.network")
               foreground: root.foreground
             }
             Text {
@@ -1185,11 +1203,11 @@ Panel {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: root.hotspotActive && root.qrFailed ? "QR unavailable. Check that qrencode is installed, then retry."
-              : root.hotspotActive ? "Scan the code with a phone camera to join."
-              : root.status === "starting" ? "Bringing the access point up…"
-              : root.status === "stopping" ? "Shutting the access point down…"
-              : "Turn on to share this network and its QR code."
+            text: root.hotspotActive && root.qrFailed ? strings.t("qr.failed")
+              : root.hotspotActive ? strings.t("qr.scan")
+              : root.status === "starting" ? strings.t("qr.starting")
+              : root.status === "stopping" ? strings.t("qr.stopping")
+              : strings.t("qr.off")
             color: Commons.Color.muted
             wrapMode: Text.Wrap
             font.family: Style.font.family
@@ -1278,8 +1296,8 @@ Panel {
               anchors.bottom: parent.bottom
               bordered: true
               iconText: root.logCopied ? "\u{f012c}" : "\u{f018f}"
-              text: root.logCopied ? "Copied" : "Copy log"
-              tooltipText: "Copies a full diagnostic report to paste into an agent"
+              text: root.logCopied ? strings.t("ui.copied") : strings.t("ui.copy.log")
+              tooltipText: strings.t("log.copyHint")
               fontSize: root.fontCaption
               onClicked: root.copyErrorLog()
             }
@@ -1293,7 +1311,7 @@ Panel {
           anchors.right: parent.right
           anchors.margins: Style.space(6)
           iconText: "\u{f0156}"
-          tooltipText: "Dismiss"
+          tooltipText: strings.t("ui.dismiss")
           foreground: Commons.Color.muted
           onClicked: root.clearError()
         }
@@ -1314,14 +1332,14 @@ Panel {
           spacing: Style.space(8)
           PanelSectionHeader {
             fontSize: root.fontCaption
-            text: "Connected devices"
+            text: strings.t("ui.connected.devices")
             foreground: root.foreground
           }
           Text {
             visible: root.namesNeedDnsmasq
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: "· names need dnsmasq"
+            text: strings.t("ui.names.need.dnsmasq")
             color: Commons.Color.muted
             font.family: Style.font.family
             font.pixelSize: root.fontCaption
@@ -1350,7 +1368,7 @@ Panel {
               id: countText
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: String(root.connectedCount)
+              text: Commons.I18n.formatNumber(root.connectedCount)
               color: Commons.Color.accent
               font.family: Style.font.family
               font.pixelSize: root.fontCaption
@@ -1363,10 +1381,10 @@ Panel {
           width: parent.width
           visible: root.connectedDevices.length === 0
           textFormat: Text.PlainText
-          text: !root.scanAvailable ? "Waiting for device information…"
-            : root.idleShutdown === "off" ? "Waiting for devices to join…"
-            : root.idleMinutesLeft <= 1 ? "No devices · Turning off within a minute"
-            : "No devices · Turning off in " + root.idleMinutesLeft + " min"
+          text: !root.scanAvailable ? strings.t("devices.scanning")
+            : root.idleShutdown === "off" ? strings.t("devices.waiting")
+            : root.idleMinutesLeft <= 1 ? strings.t("status.idleSoon")
+            : strings.tn("status.idle", root.idleMinutesLeft).arg(Commons.I18n.formatNumber(root.idleMinutesLeft))
           wrapMode: Text.Wrap
           color: Commons.Color.muted
           font.family: Style.font.family
@@ -1437,7 +1455,7 @@ Panel {
                 }
                 Text {
                   textFormat: Text.PlainText
-                  text: "Connected"
+                  text: strings.t("ui.connected")
                   color: Commons.Color.muted
                   font.family: Style.font.family
                   font.pixelSize: root.fontCaption
@@ -1469,7 +1487,7 @@ Panel {
         PanelSectionHeader {
           fontSize: root.fontCaption
           id: settingsHeader
-          text: "Network settings"
+          text: strings.t("ui.network.settings")
           foreground: root.foreground
         }
         Text {
@@ -1477,7 +1495,7 @@ Panel {
           anchors.verticalCenter: settingsHeader.verticalCenter
           visible: !root.settingsEditable
           textFormat: Text.PlainText
-          text: root.hotspotActive ? "\u{f033e}  Turn off to edit" : "\u{f033e}  Busy"
+          text: root.hotspotActive ? "\u{f033e}  " + strings.t("settings.locked") : "\u{f033e}  " + strings.t("settings.busy")
           color: Commons.Color.muted
           font.family: Style.font.family
           font.pixelSize: root.fontCaption
@@ -1490,7 +1508,7 @@ Panel {
         id: upstreamDropdown
         enabled: root.opened && root.settingsEditable
         width: parent.width
-        label: "Internet source"
+        label: strings.t("ui.internet.source")
         value: root.upstream
         options: root.upstreamOptions
         foreground: root.foreground
@@ -1507,7 +1525,7 @@ Panel {
           width: root.settingsLabelWidth
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: "Band"
+          text: strings.t("ui.band")
           color: root.labelColor
           font.family: Style.font.family
           font.pixelSize: root.fontCaption
@@ -1551,7 +1569,7 @@ Panel {
           width: root.settingsLabelWidth
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: "Channel"
+          text: strings.t("ui.channel")
           color: root.labelColor
           font.family: Style.font.family
           font.pixelSize: root.fontCaption
@@ -1571,14 +1589,14 @@ Panel {
             spacing: Style.space(2)
             Button {
               fontSize: root.fontBody
-              text: "Auto"
+              text: strings.t("ui.auto")
               enabled: root.opened && root.settingsEditable
               selected: root.channelMode === "auto"
               onClicked: root.setChannelMode("auto")
             }
             Button {
               fontSize: root.fontBody
-              text: "Manual"
+              text: strings.t("ui.manual")
               enabled: root.opened && root.settingsEditable
               selected: root.channelMode === "manual"
               onClicked: root.setChannelMode("manual")
@@ -1609,7 +1627,7 @@ Panel {
         x: root.settingsLabelWidth + Style.space(10)
         width: parent.width - x
         textFormat: Text.PlainText
-        text: "On Auto, a hotspot sharing Wi-Fi uses that network's band and channel."
+        text: strings.t("network.autoHint")
         color: Commons.Color.muted
         wrapMode: Text.Wrap
         font.family: Style.font.family
@@ -1625,7 +1643,7 @@ Panel {
           width: root.settingsLabelWidth
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: "Idle off"
+          text: strings.t("ui.idle.off")
           color: root.labelColor
           font.family: Style.font.family
           font.pixelSize: root.fontCaption
@@ -1645,21 +1663,21 @@ Panel {
             spacing: Style.space(2)
             Button {
               fontSize: root.fontBody
-              text: "Off"
+              text: strings.t("ui.off")
               enabled: root.opened && root.settingsEditable
               selected: root.idleShutdown === "off"
               onClicked: root.setIdleShutdown("off")
             }
             Button {
               fontSize: root.fontBody
-              text: "15 min"
+              text: strings.t("ui.15.min")
               enabled: root.opened && root.settingsEditable
               selected: root.idleShutdown === "15"
               onClicked: root.setIdleShutdown("15")
             }
             Button {
               fontSize: root.fontBody
-              text: "30 min"
+              text: strings.t("ui.30.min")
               enabled: root.opened && root.settingsEditable
               selected: root.idleShutdown === "30"
               onClicked: root.setIdleShutdown("30")
@@ -1676,7 +1694,7 @@ Panel {
         Column {
           width: (parent.width - parent.spacing) / 2
           spacing: Style.space(4)
-          Text { textFormat: Text.PlainText; text: "Hotspot name"; color: root.labelColor; font.family: Style.font.family; font.pixelSize: root.fontCaption; font.bold: true }
+          Text { textFormat: Text.PlainText; text: strings.t("ui.hotspot.name"); color: root.labelColor; font.family: Style.font.family; font.pixelSize: root.fontCaption; font.bold: true }
           TextField {
             font.pixelSize: root.fontBody
             id: ssidField
@@ -1691,7 +1709,7 @@ Panel {
         Column {
           width: (parent.width - parent.spacing) / 2
           spacing: Style.space(4)
-          Text { textFormat: Text.PlainText; text: "Security key"; color: root.labelColor; font.family: Style.font.family; font.pixelSize: root.fontCaption; font.bold: true }
+          Text { textFormat: Text.PlainText; text: strings.t("ui.security.key"); color: root.labelColor; font.family: Style.font.family; font.pixelSize: root.fontCaption; font.bold: true }
           Row {
             width: parent.width
             spacing: Style.space(4)
@@ -1714,7 +1732,7 @@ Panel {
               id: showPassword
               anchors.verticalCenter: parent.verticalCenter
               iconText: root.passwordVisible ? "\u{f0209}" : "\u{f0208}"
-              tooltipText: root.passwordVisible ? "Hide key" : "Show key"
+              tooltipText: root.passwordVisible ? strings.t("ui.hide.key") : strings.t("ui.show.key")
               foreground: Commons.Color.muted
               onClicked: root.passwordVisible = !root.passwordVisible
             }

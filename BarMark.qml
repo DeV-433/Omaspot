@@ -132,8 +132,8 @@ Rectangle {
         running: mark.playing && mark.count < 2
         loops: Animation.Infinite
         onStopped: signalMark.breath = 1
-        NumberAnimation { to: 1.22; duration: Style.duration(700); easing.type: Easing.InOutSine }
-        NumberAnimation { to: 0.76; duration: Style.duration(840); easing.type: Easing.InOutSine }
+        NumberAnimation { to: 1.22; duration: Style.duration(260); easing.type: Easing.OutCubic }
+        NumberAnimation { to: 0.76; duration: Style.duration(220); easing.type: Easing.OutCubic }
       }
 
       // A single short emphasis on a changed reading.
@@ -197,9 +197,9 @@ Rectangle {
               SequentialAnimation on level {
                 loops: Animation.Infinite
                 NumberAnimation { to: meter.peak; duration: Style.duration(135 + meter.index * 42); easing.type: Easing.OutCubic }
-                NumberAnimation { to: 0.8; duration: Style.duration(240); easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0.8; duration: Style.duration(240); easing.type: Easing.OutCubic }
                 NumberAnimation { to: meter.peak * 0.7; duration: Style.duration(165); easing.type: Easing.OutCubic }
-                NumberAnimation { to: 1.4; duration: Style.duration(210 + meter.index * 35); easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1.4; duration: Style.duration(210 + meter.index * 35); easing.type: Easing.OutCubic }
               }
             }
           }

@@ -152,6 +152,19 @@ node --test tests/model.test.js   # Model.js parsing/validation checks
 the running shell, restart it (`omarchy restart shell`) — the hot reload can
 keep serving the cached panel component.
 
+## Status checks
+
+Omaspot checks once at startup, when the panel opens and after hotspot actions.
+It keeps monitoring an active hotspot for clients and idle shutdown. When the
+panel is closed and the hotspot is off, polling stops. Open the panel to pick
+up a hotspot started elsewhere.
+
+## Translations
+
+English strings live in `i18n/en.json`. Add a sibling catalog named for an
+Omarchy language code. Keep the same keys and numbered placeholders. Missing
+entries fall back to English.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
