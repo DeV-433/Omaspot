@@ -6,6 +6,7 @@ import qs.Commons as Commons
 
 BarWidget {
   id: root
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
   moduleName: "io.github.devanshu.omaspot"
 
   readonly property string status: panelLoader.item ? panelLoader.item.status : "inactive"
@@ -18,13 +19,14 @@ BarWidget {
     ? panelLoader.item.ssid : "Omaspot"
   // Plain text in the bar's tooltip, so the network name is never read as markup.
   readonly property string tooltip: root.status === "active"
-      ? "Broadcasting " + Model.displayText(root.ssid) + " · "
-        + (panelLoader.item && !panelLoader.item.scanAvailable ? "device count unavailable"
-          : root.clients === 0 ? "no devices connected"
-          : root.clients === 1 ? "1 device connected" : root.clients + " devices connected")
-    : root.status === "starting" ? "Starting hotspot…"
-    : root.status === "stopping" ? "Stopping hotspot…"
-    : "Hotspot off · Click to open, right-click to turn on"
+      ? (panelLoader.item && !panelLoader.item.scanAvailable
+          ? strings.t("tooltip.unknown")
+          : root.clients === 0 ? strings.t("tooltip.empty")
+          : strings.tn("tooltip.clients", root.clients).arg(Commons.I18n.formatNumber(root.clients)))
+        .arg(Model.displayText(root.ssid))
+    : root.status === "starting" ? strings.t("ui.starting.hotspot.progress")
+    : root.status === "stopping" ? strings.t("ui.stopping.hotspot.progress")
+    : strings.t("tooltip.off")
   readonly property string markMode: root.status === "active" ? "on"
     : root.status === "starting" || root.status === "stopping" ? "busy"
     : "off"

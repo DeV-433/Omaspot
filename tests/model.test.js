@@ -5,6 +5,13 @@
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const Model = require("../Model.js")
+const en = require("../i18n/en.json")
+const strings = {
+  t: key => en[key],
+  idleBody: minutes => en["notice.idleBody"][minutes === 1 ? "one" : "other"].replace("%1", minutes),
+  channelLabel: channel => en["notice.channel"].replace("%1", channel),
+  startedBody: network => en["notice.startedBody"].replace("%1", () => network),
+}
 
 test("defaults are the fresh-install state", () => {
   assert.deepEqual(Model.defaults(), {
@@ -120,12 +127,12 @@ test("validChannelForBand knows both bands and rejects crossovers", () => {
 
 test("validate enforces SSID bytes, passphrase shape, and manual channels", () => {
   const ok = { ssid: "Home", password: "correct horse", band: "2.4", channelMode: "manual", channel: "6" }
-  assert.deepEqual(Model.validate(ok), [])
-  assert.equal(Model.validate({ ...ok, ssid: "" }).length, 1)
-  assert.equal(Model.validate({ ...ok, ssid: "é".repeat(17) }).length, 1) // 34 UTF-8 bytes
-  assert.equal(Model.validate({ ...ok, password: "short" }).length, 1)
-  assert.equal(Model.validate({ ...ok, password: "pässword123" }).length, 1)
-  assert.equal(Model.validate({ ...ok, channel: "149" }).length, 1)
+  assert.deepEqual(Model.validate(strings, ok), [])
+  assert.equal(Model.validate(strings, { ...ok, ssid: "" }).length, 1)
+  assert.equal(Model.validate(strings, { ...ok, ssid: "é".repeat(17) }).length, 1) // 34 UTF-8 bytes
+  assert.equal(Model.validate(strings, { ...ok, password: "short" }).length, 1)
+  assert.equal(Model.validate(strings, { ...ok, password: "pässword123" }).length, 1)
+  assert.equal(Model.validate(strings, { ...ok, channel: "149" }).length, 1)
   assert.equal(Model.utf8Length("é"), 2)
 })
 
@@ -140,17 +147,17 @@ test("replaceTextRange applies bounded edits and rejects bad ones", () => {
 
 test("idle shutdown describes the actual idle window", () => {
   for (const minutes of [15, 30]) {
-    const notice = Model.idleStopNotice(minutes)
+    const notice = Model.idleStopNotice(strings, minutes)
     assert.match(notice.summary, /turned off automatically/)
     assert.equal(notice.body, "No devices were connected for " + minutes + " minutes.")
   }
 })
 
 test("start notices only include live radio details", () => {
-  const notice = Model.startedNotice("Home", "5", "36")
+  const notice = Model.startedNotice(strings, "Home", "5", "36")
   assert.equal(notice.summary, "Hotspot is on")
   assert.match(notice.body, /Home · 5 GHz · channel 36/)
-  assert.doesNotMatch(Model.startedNotice("Home", "", "").body, /GHz|channel/)
+  assert.doesNotMatch(Model.startedNotice(strings, "Home", "", "").body, /GHz|channel/)
 })
 
 test("structured errors keep the diagnosis and specific remedy, even with a report", () => {
@@ -161,11 +168,11 @@ test("structured errors keep the diagnosis and specific remedy, even with a repo
     ["New backend failure", "Try this specific fix."]
   ]) {
     const info = Model.parseError("omaspot: " + summary + "||" + body)
-    assert.deepEqual(Model.errorNotice(info.title, info.hint, true), { summary, body })
+    assert.deepEqual(Model.errorNotice(strings, info.title, info.hint, true), { summary, body })
   }
-  assert.match(Model.errorNotice("Profile creation failed", "", true).body, /Copy log/)
-  assert.doesNotMatch(Model.errorNotice("Profile creation failed", "", false).body, /Copy log/)
-  assert.match(Model.errorNotice("Security key must be 8–63 characters", "", false).body, /8–63/)
+  assert.match(Model.errorNotice(strings, "Profile creation failed", "", true).body, /Copy log/)
+  assert.doesNotMatch(Model.errorNotice(strings, "Profile creation failed", "", false).body, /Copy log/)
+  assert.match(Model.errorNotice(strings, "Security key must be 8–63 characters", "", false).body, /8–63/)
 })
 
 test("only a confirmed empty scan can trigger idle shutdown", () => {
@@ -179,8 +186,8 @@ test("only a confirmed empty scan can trigger idle shutdown", () => {
 
 test("shared tooltip and notification text cannot contain markup", () => {
   const ssid = '<img src="example">'
-  for (const value of [ssid, Model.startedNotice(ssid, "5", "36").body,
-                       Model.errorNotice(ssid, ssid, false).summary, Model.errorNotice(ssid, ssid, false).body])
+  for (const value of [ssid, Model.startedNotice(strings, ssid, "5", "36").body,
+                       Model.errorNotice(strings, ssid, ssid, false).summary, Model.errorNotice(strings, ssid, ssid, false).body])
     assert.doesNotMatch(Model.displayText(value), /[<>]/)
   assert.equal(Model.displayText("Café & Co."), "Café & Co.")
 })

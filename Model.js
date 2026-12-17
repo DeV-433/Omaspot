@@ -80,40 +80,39 @@ function parseError(raw) {
 
 // Structured backend hints carry the actual interface, package or remedy.
 // Only supply a fallback when the backend sent a bare error.
-function errorNotice(title, hint, hasLog) {
-  var summary = String(title || "").trim() || "Hotspot operation failed"
+function errorNotice(strings, title, hint, hasLog) {
+  var summary = String(title || "").trim() || strings.t("notice.failure")
   var body = String(hint || "").trim()
   if (!body) {
     if (/^(Use a hotspot name|Hotspot name|Security key|Choose a valid Wi-Fi channel)/.test(summary)) {
       body = summary
-      summary = "Check your hotspot settings"
+      summary = strings.t("notice.settings")
     } else if (/^A NetworkManager hotspot is already running on /.test(summary)) {
       body = summary
-      summary = "Hotspot already on"
+      summary = strings.t("notice.running")
     } else if (hasLog) {
-      body = "Open Omaspot and select Copy log for details."
+      body = strings.t("notice.report")
     } else {
-      body = "Open Omaspot to check the hotspot settings."
+      body = strings.t("notice.open")
     }
   }
   return { summary: summary, body: body }
 }
 
-function idleStopNotice(minutes) {
+function idleStopNotice(strings, minutes) {
   return {
-    summary: "Hotspot turned off automatically",
-    body: "No devices were connected for " + minutes + " minutes."
+    summary: strings.t("notice.idle"),
+    body: strings.idleBody(minutes)
   }
 }
 
-function startedNotice(ssid, band, channel) {
+function startedNotice(strings, ssid, band, channel) {
   var details = []
   if (band) details.push(band + " GHz")
-  if (channel) details.push("channel " + channel)
+  if (channel) details.push(strings.channelLabel(channel))
   return {
-    summary: "Hotspot is on",
-    body: (ssid || "Omaspot") + (details.length ? " · " + details.join(" · ") : "")
-      + "\nOpen Omaspot to show the join code."
+    summary: strings.t("notice.active"),
+    body: strings.startedBody((ssid || "Omaspot") + (details.length ? " · " + details.join(" · ") : ""))
   }
 }
 
@@ -246,17 +245,17 @@ function utf8Length(text) {
   return unescape(encodeURIComponent(String(text || ""))).length
 }
 
-function validate(state) {
+function validate(strings, state) {
   var errors = []
   if (!state.ssid || state.ssid.length < 1 || utf8Length(state.ssid) > 32)
-    errors.push("Use a hotspot name of 1–32 bytes. Accents and emoji use more than one byte.")
+    errors.push(strings.t("validation.name"))
   if (!state.password || state.password.length < 8 || state.password.length > 63)
-    errors.push("Security key must be 8–63 characters")
+    errors.push(strings.t("validation.length"))
   // A WPA passphrase is printable ASCII only; hostapd rejects anything else.
   else if (!/^[\x20-\x7e]+$/.test(state.password))
-    errors.push("Security key can only use plain letters, digits and symbols (no emoji or accents)")
+    errors.push(strings.t("validation.characters"))
   if (state.channelMode === "manual" && !validChannelForBand(state.band, state.channel))
-    errors.push("Choose a valid Wi-Fi channel for the selected band")
+    errors.push(strings.t("validation.channel"))
   return errors
 }
 
