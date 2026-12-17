@@ -7,6 +7,7 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
 import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
@@ -864,6 +865,28 @@ Panel {
     }
   }
 
+  // Observe the shell's existing NetworkManager objects. Avoid waking for
+  // signal strength and scan results. Only the backend identifies our AP.
+  property bool watchDevices: false
+  property string wifiSnapshot: {
+    const devices = Networking.devices ? Networking.devices.values : []
+    const states = [Networking.backend, Networking.wifiEnabled]
+    for (const device of devices) {
+      if (device.type === DeviceType.Wifi)
+        states.push(device.name, device.mode, device.state)
+    }
+    return states.join("|")
+  }
+  onWifiSnapshotChanged: if (watchDevices) networkChanged.restart()
+  Timer {
+    id: networkChanged
+    interval: 350
+    onTriggered: {
+      if (statusProc.running) networkChanged.restart()
+      else root.refreshStatus()
+    }
+  }
+
   // Changing the interval resets the timer. Opening the panel and finishing
   // a start or stop also refresh immediately, independent of this cadence.
   Timer {
@@ -906,6 +929,7 @@ Panel {
 
   Component.onCompleted: {
     injectBar()
+    watchDevices = true
     ensureStateDir.running = true
     refreshStatus()
   }
@@ -1624,8 +1648,8 @@ Panel {
       // shared, which can differ from the band selected above.
       Text {
         visible: root.channelMode === "auto" && root.settingsEditable
-        x: root.settingsLabelWidth + Style.space(10)
-        width: parent.width - x
+        width: parent.width - root.settingsLabelWidth - Style.space(10)
+        x: LayoutMirroring.enabled ? 0 : parent.width - width
         textFormat: Text.PlainText
         text: strings.t("network.autoHint")
         color: Commons.Color.muted

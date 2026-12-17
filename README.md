@@ -156,10 +156,15 @@ keep serving the cached panel component.
 
 Omaspot checks once at startup, when the panel opens and after hotspot actions.
 It keeps monitoring an active hotspot for clients and idle shutdown. When the
-panel is closed and the hotspot is off, polling stops. Open the panel to pick
-up a hotspot started elsewhere.
+panel is closed and the hotspot is off, polling stops. Changes to Wi-Fi device state or mode trigger a fresh check through
+Quickshell's NetworkManager integration, including when the panel is closed.
 
 ## Translations
+
+The interface includes English, Hindi and Arabic. Run `node tests/catalog.cjs`
+to check the translations and animation settings, and `bash tests/widget.sh`
+on Omarchy to exercise the widget in an isolated preview. Run
+`bash tests/language.sh` to verify live language switching and RTL mirroring.
 
 English strings live in `i18n/en.json`. Add a sibling catalog named for an
 Omarchy language code. Keep the same keys and numbered placeholders. Missing
