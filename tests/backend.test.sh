@@ -58,3 +58,14 @@ classify_failure "Connection activation failed: failed to find dnsmasq" "Start f
 [[ $FAIL_HINT == *"yay -S --needed dnsmasq"* ]]
 classify_failure "NetworkManager Python bindings are unavailable" "Start failed"
 [[ $FAIL_HINT == *"python-gobject"* ]]
+
+# A NetworkManager outage must preserve the active marker. A later device
+# event can rediscover our AP without requiring a restart or another start.
+[[ -f "$ACTIVE_MARKER" ]]
+printf '%s\n' '#!/bin/bash' 'echo "wlan0:wifi:connected:Omaspot hotspot"' >"$tmp/nmcli"
+[[ $(backend/omaspotctl status) == $'active\twlan0\t0\t\t\t6\t2437' ]]
+printf '%s\n' '#!/bin/bash' 'echo "wlan0:wifi:disconnected:"' >"$tmp/nmcli"
+printf '%s\n' '#!/bin/bash' 'echo running' >"$tmp/systemctl"
+chmod +x "$tmp/systemctl"
+[[ $(backend/omaspotctl status) == inactive* ]]
+[[ ! -f "$ACTIVE_MARKER" ]]

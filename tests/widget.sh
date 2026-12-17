@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -r -- "$tmp"' EXIT
 cp -r manifest.json *.qml Model.js i18n "$tmp/"
 sed -i -e 's|Quickshell.env("HOME") + "/.local/state/omarchy/settings"|String(Qt.resolvedUrl(".")).slice(7)|' \
+  -e '/^    watchDevices = true$/d' \
   -e '/^    ensureStateDir.running = true$/d' \
   -e '/^  Component.onCompleted: {/,/^  }/s/^    refreshStatus()$/    verify.start()/' \
   -e '$d' "$tmp/Panel.qml"
@@ -15,6 +16,11 @@ cat >>"$tmp/Panel.qml" <<'QML'
     interval: 100
     onTriggered: {
       if (statusTimer.running || statusProc.running) throw Error("Polling while closed and off")
+      root.watchDevices = true
+      root.wifiSnapshot = "test AP"
+      if (!networkChanged.running) throw Error("Missed Wi-Fi change")
+      networkChanged.stop()
+      root.watchDevices = false
       root.status = "active"
       root.ssid = "<img>"
       root.scanAvailable = true

@@ -1,0 +1,18 @@
+name: Regression tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check catalogs and motion settings
+        run: node tests/catalog.cjs
+      - name: Run offline regression tests
+        run: |
+          node tests/model.test.js
+          bash tests/backend.test.sh
