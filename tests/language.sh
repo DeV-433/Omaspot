@@ -18,6 +18,8 @@ ShellRoot {
   id: test
   Commons.Translations { id: catalog; directory: Qt.resolvedUrl("i18n") }
   readonly property string caption: catalog.t("ui.network")
+  readonly property string setup: catalog.t("integration.setup").arg("wlan0/eth0")
+  readonly property string renewal: catalog.t("integration.renew").arg("wlan0/eth0")
   FileView { id: language; path: Quickshell.env("OMARCHY_LANGUAGE_FILE") }
   Item {
     id: panel
@@ -35,8 +37,12 @@ ShellRoot {
       const locales = ["en", "hi", "ar", "en"]
       const code = locales[step]
       if (catalog.language !== code || label.x !== (code === "ar" ? 100 : 0)) return
-      if (test.caption !== (code === "en" ? catalog.englishStrings : catalog.languageStrings)["ui.network"]) return
-      Commons.Style.reduceMotion = true
+      const localized = code === "en" ? catalog.englishStrings : catalog.languageStrings
+      if (test.caption !== localized["ui.network"] ||
+          test.setup !== localized["integration.setup"].arg("wlan0/eth0") ||
+          test.renewal !== localized["integration.renew"].arg("wlan0/eth0")) return
+      if ("reduceMotionOverride" in Commons.Style) Commons.Style.reduceMotionOverride = true
+      else Commons.Style.reduceMotion = true
       if (Commons.Style.duration(180) !== 0) throw Error("Motion still enabled")
       if (++step === locales.length) { console.log("LOCALES_OK"); Qt.quit() }
       else language.setText(locales[step])

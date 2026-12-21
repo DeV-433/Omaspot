@@ -19,16 +19,21 @@ case "$1" in
   start)
     read -r ssid
     read -r password
+    if [[ -f installed && ! -f outdated ]]; then touch active; exit 0; fi
     echo wlan0/eth0
     exit 42 ;;
   start-approved)
     read -r ssid
     read -r password
     [[ $7 == wlan0/eth0 ]] || exit 1
-    echo installed >>approvals
+    if [[ -f installed ]]; then echo updated >>approvals; else echo installed >>approvals; fi
+    rm -f outdated
     touch installed active ;;
   doctor) if [[ -f installed ]]; then printf 'dispatcher\tinstalled\n'; fi ;;
-  stop) touch setup; rm -f active ;;
+  stop)
+    if [[ -f restarted ]]; then touch outdated; fi
+    if [[ -f installed ]]; then touch restarted; fi
+    touch setup; rm -f active ;;
   remove-dispatcher)
     echo removed >>approvals
     rm -f installed ;;
@@ -91,6 +96,7 @@ ShellRoot {
         p.quickStart()
         step++
       } else if (step === 5 && p.opened && p.approvalPair === "wlan0/eth0") {
+        if (p.setupTitle !== "One-time hotspot setup") throw Error("Missing first-time notice")
         p.dismissApproval()
         p.toggleHotspot()
         step++
@@ -101,10 +107,27 @@ ShellRoot {
         p.stopHotspot()
         step++
       } else if (step === 8 && p.status === "inactive") {
+        p.toggleHotspot()
+        step++
+      } else if (step === 9 && p.hotspotActive) {
+        p.stopHotspot()
+        step++
+      } else if (step === 10 && p.status === "inactive") {
+        p.close()
+        p.quickStart()
+        step++
+      } else if (step === 11 && p.opened && p.confirming) {
+        if (p.setupTitle !== "Hotspot setup needs approval again") throw Error("Missing renewal notice")
+        p.acceptApproval()
+        step++
+      } else if (step === 12 && p.hotspotActive) {
+        p.stopHotspot()
+        step++
+      } else if (step === 13 && p.status === "inactive") {
         p.confirmRemoval = true
         p.acceptApproval()
         step++
-      } else if (step === 9 && !p.integrationInstalled) {
+      } else if (step === 14 && !p.integrationInstalled) {
         console.log("APPROVAL_FLOW_OK")
         Qt.quit()
       }
@@ -115,7 +138,9 @@ QML
 # Keep the actual popup hidden during the test.
 sed -i 's/^    open: root.opened$/    open: false/' "$tmp/Panel.qml"
 export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
-timeout 16 quickshell -p "$tmp" --no-color >"$tmp/log" 2>&1 &
+export OMARCHY_LANGUAGE_FILE="$tmp/language"
+echo en >"$OMARCHY_LANGUAGE_FILE"
+timeout 20 quickshell -p "$tmp" --no-color >"$tmp/log" 2>&1 &
 runner=$!
 sleep 1.5
 pid=$(pgrep -P "$runner" -x quickshell)
@@ -130,4 +155,4 @@ grep CACHE_READY "$tmp/log"
 [[ $(grep -c '^--brief' "$tmp/polls") == 2 ]]
 [[ $(grep -c '^--snapshot cached' "$tmp/polls") == 2 ]]
 grep APPROVAL_FLOW_OK "$tmp/log"
-[[ $(cat "$tmp/approvals") == $'installed\nremoved' ]]
+[[ $(cat "$tmp/approvals") == $'installed\nupdated\nremoved' ]]
