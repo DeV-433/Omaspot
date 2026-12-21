@@ -46,10 +46,15 @@ The standard installation command below installs the default branch.
 omarchy plugin add https://github.com/DeV-433/Omaspot.git --enable --yes
 ```
 
-Before removing the plugin or switching branches, stop sharing and select
-**Remove firewall integration** in the panel. Approve removal, then run
-the plugin removal command. Removing the plugin alone leaves the privileged
-helper installed.
+Stop sharing before uninstalling. For immediate cleanup or before switching
+branches, select **Remove firewall integration** in the panel and approve
+removal. Disabling Omaspot keeps the helper installed.
+
+If you uninstall directly, the helper checks the standard plugin directory
+on NetworkManager events. The first event that detects removal clears its
+rules. A later event at least 60 seconds after that observation removes the
+helper without another prompt. With no further events it can remain installed.
+See the [cleanup limitations](DISPATCHER-REPORT.md#automatic-removal).
 
 ```sh
 omarchy plugin remove io.github.devanshu.omaspot

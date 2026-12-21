@@ -3,9 +3,41 @@
 """Installed as a self-contained root-owned NetworkManager dispatcher."""
 import os
 import sys
+import pwd
+import time
 
 # Replaced only during installation. No configuration from the user's home.
 APPROVAL = None
+
+
+PLUGIN = "io.github.devanshu.omaspot"
+GRACE = 60
+
+
+def plugin_missing():
+    """Only a missing leaf in an accessible plugin directory is evidence."""
+    try:
+        home = pwd.getpwuid(UID).pw_dir
+        if not home.startswith("/"):
+            return False
+        flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open("/", flags)
+        try:
+            for part in home.strip("/").split("/") + [".config", "omarchy", "plugins"]:
+                if not part:
+                    continue
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            try:
+                os.stat(PLUGIN, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return True
+        finally:
+            os.close(fd)
+    except (KeyError, OSError):
+        pass
+    return False
 
 
 def event(args, env):
@@ -26,18 +58,19 @@ if __name__ == "__main__":
         sys.exit(1)
     UID, WIFI, UPLINK, UUID = APPROVAL
     action = event(sys.argv, os.environ)
-    if not action:
+    # No timer or resident process. Most events stop here without loading
+    # libnm, opening the firewall or creating any files.
+    if not action and not plugin_missing() and not os.path.exists(f"/run/omaspot-{UID}/missing"):
         sys.exit(0)
 
 import fcntl
 import ipaddress
 from pathlib import Path
-import pwd
 import subprocess
 
 
-def run(*args, check=True):
-    return subprocess.run(args, check=check, text=True, stdout=subprocess.PIPE,
+def run(*args, check=True, data=None):
+    return subprocess.run(args, check=check, text=True, input=data, stdout=subprocess.PIPE,
                           env={"LC_ALL": "C", "PATH": "/usr/bin"}, timeout=4)
 
 
@@ -55,6 +88,8 @@ def live():
     if device.get_device_type() != NM.DeviceType.WIFI:
         return None
     profile = active.get_connection()
+    if not profile or not profile.get_setting_wireless() or not profile.get_setting_ip4_config():
+        return None
     connection = profile.get_setting_connection()
     uplink = client.get_device_by_iface(UPLINK)
     return dict(path=active.get_path(), wifi=device.get_mode() == type(device.get_mode()).AP,
@@ -97,8 +132,26 @@ def rules(address):
 
 
 def firewall(action, rule):
-    return run("/usr/bin/iptables", "-w", "2", action, *rule, "-m", "comment",
-               "--comment", "omaspot-" + UUID, "-j", "ACCEPT", check=False).returncode
+    try:
+        return run("/usr/bin/iptables", "-w", "2", action, *rule, "-m", "comment",
+                   "--comment", "omaspot-" + UUID, "-j", "ACCEPT", check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        # Keep attempting other deletions and retain the recovery record.
+        return 2
+
+
+def delete_batch(entries):
+    # All tokens come from validated installation data and canonical IPv4
+    # addresses. Never flush the table or rely on mutable rule numbers.
+    commands = ["*filter"]
+    for entry in entries:
+        commands.append("-D " + " ".join(entry) + " -m comment --comment omaspot-" + UUID + " -j ACCEPT")
+    commands.append("COMMIT")
+    try:
+        return run("/usr/bin/iptables-restore", "--noflush", "-w", "2",
+                   data="\n".join(commands) + "\n", check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def publish(path, text):
@@ -112,10 +165,16 @@ def cleanup(directory):
     state = directory / "address"
     if not state.exists():
         return
+    entries = list(rules(state.read_text().strip()))
+    if delete_batch(entries):
+        state.unlink()
+        return
     failed = False
-    for rule in rules(state.read_text().strip()):
-        rc = firewall("-C", rule)
-        if rc != 1 and (rc != 0 or firewall("-D", rule) != 0):
+    for rule in entries:
+        # One subprocess per rule in the normal case. Only check existence
+        # after an ambiguous deletion (e.g. UFW already flushed the rule).
+        rc = firewall("-D", rule)
+        if rc and (rc != 1 or firewall("-C", rule) != 1):
             failed = True
     if failed:
         raise RuntimeError("incomplete firewall cleanup, retained retry record")
@@ -130,20 +189,38 @@ def handle(action, directory):
         # A delayed down must not tear down a newer activation.
         try:
             current = live()
+            ready = directory / "ready"
+            keep = (approved(current) and ready.exists()
+                    and ready.read_text().strip() == UUID + " " + current["path"]
+                    and (directory / "address").read_text().strip() == subnet())
         except Exception:
-            current = None
-        ready = directory / "ready"
-        if not (approved(current) and ready.exists()
-                and ready.read_text().strip() == UUID + " " + current["path"]):
+            keep = False
+        if not keep:
             cleanup(directory)
         return
 
+    try:
+        network = live()
+        if not approved(network):
+            raise RuntimeError("unapproved hotspot activation")
+        address = subnet()
+        entries = list(rules(address))
+        ready = directory / "ready"
+        state = directory / "address"
+        # Avoid tearing down a healthy firewall on repeated events.
+        if (ready.exists() and state.exists() and state.read_text().strip() == address
+                and ready.read_text().strip() == UUID + " " + network["path"]
+                and all(firewall("-C", rule) == 0 for rule in entries)):
+            # NetworkManager can reuse an object path after restarting.
+            # Refresh the acknowledgment even if no rules needed repairs.
+            if action == "up":
+                publish(ready, UUID + " " + network["path"])
+            return
+    except Exception:
+        cleanup(directory)
+        raise
+
     cleanup(directory)
-    network = live()
-    if not approved(network):
-        raise RuntimeError("unapproved hotspot activation")
-    address = subnet()
-    entries = list(rules(address))
     # Journal before inserting anything. A subsequent event can recover
     # even if this process is killed partway through the transaction.
     publish(directory / "address", address)
@@ -160,19 +237,59 @@ def handle(action, directory):
         raise
 
 
+def retire(directory):
+    cleanup(directory)
+    # An interrupted atomic write can otherwise prevent uninstall forever.
+    for name in ("ready.new", "address.new", "missing.new", "missing"):
+        (directory / name).unlink(missing_ok=True)
+    directory.rmdir()
+
+
+def installed_here(target):
+    if target != Path("/etc/NetworkManager/dispatcher.d") / f"90-omaspot-{UID}":
+        return False
+    try:
+        meta = target.lstat()
+        return (meta.st_uid == 0 and not meta.st_mode & 0o022 and not target.is_symlink()
+                and target.is_file()
+                and "APPROVAL = " + repr(APPROVAL) in target.read_text().splitlines())
+    except OSError:
+        return False
+
+
+def dispatch(target, directory):
+    if action == "--retire":
+        retire(directory)
+        return
+    missing = directory / "missing"
+    if plugin_missing():
+        # Stop granting access immediately. Unlink only our exact root-owned
+        # script after two observations, separated by a monotonic grace period.
+        cleanup(directory)
+        now = time.monotonic()
+        if not missing.exists():
+            publish(missing, str(now))
+        elif now - float(missing.read_text()) >= GRACE and plugin_missing():
+            retire(directory)
+            if installed_here(target):
+                target.unlink()
+        return
+    missing.unlink(missing_ok=True)
+    if action:
+        handle(action, directory)
+
+
 if __name__ == "__main__":
-    # Serialize dispatched events with install/remove. The installer already
-    # holds this lock while asking the old helper to retire its own rules.
+    # The installer already holds this lock during explicit retirement.
+    target = Path(__file__)
     if action != "--retire":
-        parent = os.open(Path(__file__).parent, os.O_DIRECTORY | os.O_RDONLY)
+        parent = os.open(target.parent, os.O_DIRECTORY | os.O_RDONLY)
         fcntl.flock(parent, fcntl.LOCK_EX)
-        if not Path(__file__).exists() or ("APPROVAL = " + repr(APPROVAL)) not in Path(__file__).read_text().splitlines():
+        if not installed_here(target):
             sys.exit(0)
     directory = Path("/run") / f"omaspot-{UID}"
     os.umask(0o022)
     directory.mkdir(mode=0o755, exist_ok=True)
     if directory.is_symlink() or directory.stat().st_uid or directory.stat().st_mode & 0o022:
         sys.exit("unsafe dispatcher state directory")
-    handle(action, directory)
-    if action == "--retire":
-        directory.rmdir()
+    dispatch(target, directory)
