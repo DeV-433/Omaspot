@@ -38,9 +38,9 @@ bindings and, on machines with UFW, `pkexec` and `iptables`.
 
 ## Install
 
-This branch is an experimental dispatcher integration. See the
-[prototype report](DISPATCHER-REPORT.md) for test coverage and rollback.
-The standard installation command below installs the default branch.
+On systems with UFW, Omaspot builds a NetworkManager dispatcher during
+[first-time firewall setup](#firewall-ufw). See the
+[dispatcher report](DISPATCHER-REPORT.md) for test coverage and rollback.
 
 ```sh
 omarchy plugin add https://github.com/DeV-433/Omaspot.git --enable --yes
@@ -104,8 +104,9 @@ Normal starts and stops reuse the approval, including changes to the name,
 key, channel or band. A changed interface pair, profile UUID or helper
 requires setup again. Changing the pair or UUID reuses the existing binary.
 Changes to the C source or setup script trigger a new build and approval.
-A build failure leaves the existing installation in place. This prototype expects NetworkManager's automatic
-10.42.x.0/24 subnet. If NetworkManager disappears without a down event,
+A build failure leaves the existing installation in place.
+The dispatcher expects NetworkManager's automatic 10.42.x.0/24 subnet.
+If NetworkManager disappears without a down event,
 rules may remain until a later event on the same adapter, removal or reboot.
 
 Earlier releases added persistent, untagged UFW rules. Omaspot leaves these
