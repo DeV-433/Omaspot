@@ -155,7 +155,7 @@ classify_failure() {
       FAIL_HINT="Check that Wi-Fi is on and NetworkManager manages the adapter." ;;
     *"supplicant took too long"*|*"hotspot network creation took too long"*|*"failed to start ap"*)
       FAIL_TITLE="Wi-Fi adapter could not start hotspot mode"
-      FAIL_HINT="Try Auto channel. If the adapter is connected to Wi-Fi, use Ethernet for internet access." ;;
+      FAIL_HINT="Set Channel to Auto and check that your Wi-Fi adapter supports hotspot mode." ;;
     *"failed to add the hotspot profile"*|*"failed to add connection"*|*"did not return the new profile"*)
       FAIL_TITLE="NetworkManager could not create the hotspot profile" ;;
     *"activation failed"*|*"connection activation"*)
@@ -369,28 +369,34 @@ start_nm() {
   # NetworkManager's shared mode NATs through the default route; there is
   # no per-connection choice of upstream interface. Refuse a mismatched
   # explicit choice instead of silently sharing the wrong connection.
-  [ -n "$default_upstream" ] || die "$(fmt_error "No default route to share" "Connect to a network with internet access and try again.")"
-  if [ "$upstream" != auto ] && [ -n "$upstream" ]; then
-    valid_iface "$upstream" || die "Invalid upstream interface name"
-    if [ "$upstream" != "$default_upstream" ]; then
-      die "$(fmt_error "Internet source differs from the default route" \
-        "Set Internet source to Auto to share $default_upstream, or make $upstream the default route.")"
-    fi
+  # The panel localizes these startup notices by exit code. Keep the CLI
+  # messages readable when omaspotctl is run directly.
+  if [[ -z $default_upstream ]]; then
+    echo "omaspot: No internet connection to share||Connect Ethernet and try again." >&2
+    exit 45
   fi
-
   local source_type
   source_type="$(nmcli -g GENERAL.TYPE device show "$default_upstream" 2>/dev/null)" ||
     die "Could not verify internet source"
-  if [[ $default_upstream == "$wifi" || $source_type == wifi* ]]; then
-    die "$(fmt_error "Wi-Fi sharing is disabled" "Make Ethernet the default route and try again.")"
-  fi
   [[ -n $source_type ]] || die "Could not verify internet source"
+  local firewall=0
+  if command -v ufw >/dev/null 2>&1; then firewall=1; fi
+  if [[ $default_upstream == "$wifi" || $source_type == wifi* ||
+        ( $firewall == 1 && $source_type != ethernet ) ]]; then
+    echo "omaspot: Ethernet required||Connect Ethernet and make it your default internet connection." >&2
+    exit 46
+  fi
+  if [ "$upstream" != auto ] && [ -n "$upstream" ]; then
+    valid_iface "$upstream" || die "Invalid upstream interface name"
+    if [ "$upstream" != "$default_upstream" ]; then
+      die "$(fmt_error "Another connection is in use" \
+        "Select Auto to share $default_upstream, or make $upstream the default connection.")"
+    fi
+  fi
+
   need iw
   need dnsmasq
-  local firewall=0
-  if command -v ufw >/dev/null 2>&1; then
-    firewall=1
-    [[ $source_type == ethernet ]] || die "Firewall sharing requires Ethernet"
+  if (( firewall )); then
     need iptables
     need iptables-restore
   fi
@@ -530,8 +536,8 @@ configure_dispatcher() {
   rc=$?
   case "$rc" in
     43) die "Could not build firewall integration||Check base-devel and libnm, then retry." ;;
-    44) die "Cannot verify dispatcher installation" ;;
-    *) die "Firewall setup was cancelled or failed||Approve installation to enable hotspot sharing." ;;
+    44) die "Could not verify the firewall helper" ;;
+    *) die "Firewall setup was cancelled or failed||Try again and approve the firewall helper." ;;
   esac
 }
 
@@ -635,7 +641,7 @@ stop_nm() {
     waited=$((waited + 1))
   done
   if find_active_ap; then
-    die "$(fmt_error "Hotspot is still active" "NetworkManager still lists the hotspot on $AP_IFACE. Try turning it off again.")"
+    die "$(fmt_error "Hotspot is still active" "Try turning off the hotspot on $AP_IFACE again.")"
   elif [[ $? == 2 ]]; then
     die "$unavailable"
   fi

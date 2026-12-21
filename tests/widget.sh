@@ -39,7 +39,12 @@ cat >>"$tmp/Panel.qml" <<'QML'
         throw Error("Unsafe or incomplete hotspot tooltip")
       if (!Model.startedNotice(strings, "demo", "5", "36").body.includes("demo"))
         throw Error("Missing network details")
+      root.statusError = strings.t("error.status")
+      if (root.heroMeta !== strings.t("status.unknown") || root.hostWidget.tooltip !== root.heroMeta)
+        throw Error("Unknown status shown as active")
       root.status = "inactive"
+      if (root.hostWidget.tooltip !== strings.t("status.unknown")) throw Error("Unknown status shown as off")
+      root.statusError = ""
       if (!root.settingsLoaded || root.password.length !== 20) throw Error("Missing generated key")
       if (statusTimer.running) throw Error("Polling after shutdown")
     }

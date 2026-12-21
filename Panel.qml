@@ -64,7 +64,8 @@ Panel {
   readonly property string bandLabel: shownBand === "5" ? "5 GHz" : "2.4 GHz"
   // The backend reports currently connected devices only.
   readonly property int connectedCount: connectedDevices.length
-  readonly property string heroMeta: status === "starting" ? strings.t("ui.starting.progress")
+  readonly property string heroMeta: statusError !== "" ? strings.t("status.unknown")
+    : status === "starting" ? strings.t("ui.starting.progress")
     : status === "stopping" ? strings.t("ui.stopping.progress")
     : hotspotActive && !scanAvailable ? strings.t("ui.on.broadcasting")
     : hotspotActive && connectedCount === 0 ? strings.t("ui.on.ready.to.join")
@@ -298,7 +299,9 @@ Panel {
       if (!opened) open()
       return
     }
-    showError(startStderr !== "" ? startStderr
+    showError(startExitCode === 45 ? strings.t("error.noSource")
+      : startExitCode === 46 ? strings.t("error.ethernet")
+      : startStderr !== "" ? startStderr
       : startExitCode === 126 ? strings.t("error.backend") : strings.t("error.start"),
       startReport)
   }
@@ -737,7 +740,7 @@ Panel {
       root.loadState(text())
       secureStatePermissionTimer.restart()
     }
-    onLoadFailed: root.showError(strings.t("error.permissions"))
+    onLoadFailed: root.showError(strings.t("error.settings"))
     onSaved: secureStatePermissionTimer.restart()
   }
 
@@ -747,7 +750,7 @@ Panel {
     command: ["bash", "-c", 'umask 077; mkdir -p -- "$1" && { test -f "$2" || (set -C; printf "{}" >"$2"); }', "omaspot", root.stateDir, root.statePath]
     onExited: function(code) {
       if (code === 0) stateFile.path = root.statePath
-      else root.showError(strings.t("error.permissions"))
+      else root.showError(strings.t("error.settings"))
     }
   }
 
@@ -1335,9 +1338,9 @@ Panel {
             width: parent.width
             textFormat: Text.PlainText
             text: root.hotspotActive && root.qrFailed ? strings.t("qr.failed")
-              : root.hotspotActive ? strings.t("qr.scan")
-              : root.status === "starting" ? strings.t("qr.starting")
-              : root.status === "stopping" ? strings.t("qr.stopping")
+              : root.hotspotActive ? (root.qrReady ? strings.t("qr.scan") : "")
+              : root.status === "starting" ? strings.t("ui.starting.hotspot.progress")
+              : root.status === "stopping" ? strings.t("ui.stopping.hotspot.progress")
               : strings.t("qr.off")
             color: Commons.Color.muted
             wrapMode: Text.Wrap

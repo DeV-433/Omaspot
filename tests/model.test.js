@@ -156,6 +156,7 @@ test("idle shutdown describes the actual idle window", () => {
 test("start notices only include live radio details", () => {
   const notice = Model.startedNotice(strings, "Home", "5", "36")
   assert.equal(notice.summary, "Hotspot is on")
+  assert.match(notice.body, /QR code/)
   assert.match(notice.body, /Home · 5 GHz · channel 36/)
   assert.doesNotMatch(Model.startedNotice(strings, "Home", "", "").body, /GHz|channel/)
 })
