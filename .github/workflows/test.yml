@@ -12,8 +12,13 @@ jobs:
           persist-credentials: false
       - name: Check catalogs and motion settings
         run: node tests/catalog.cjs
-      - name: Run offline regression tests
+      - name: Run model tests
+        run: node tests/model.test.js
+      - name: Run backend tests
+        run: bash tests/backend.test.sh
+      - name: Install dispatcher build dependencies
         run: |
-          node tests/model.test.js
-          bash tests/backend.test.sh
-          bash tests/lifecycle.test.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc pkg-config libnm-dev
+      - name: Run hotspot lifecycle tests
+        run: bash tests/lifecycle.test.sh

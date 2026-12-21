@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run without a network connection, a live hotspot or access to user settings.
 set -euo pipefail
+trap 'echo "Test failed at ${BASH_SOURCE[0]}:$LINENO" >&2' ERR
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
