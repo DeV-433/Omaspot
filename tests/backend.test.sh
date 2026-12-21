@@ -99,6 +99,28 @@ if backend/omaspotctl start auto auto 5 auto 0 </dev/null 2>"$tmp/error"; then e
 grep -q 'NetworkManager is unavailable' "$tmp/error"
 
 source backend/omaspotctl
+
+# A dispatcher may finish on the final retry. Never sleep past five seconds.
+(
+  DISPATCH_STATE=$tmp
+  sleeps=0
+  sleep() {
+    [[ $1 == 0.1 ]] || exit 1
+    ((++sleeps <= 50)) || exit 1
+    if ((sleeps == finish)); then rm "$tmp/address"; fi
+  }
+  finish=50
+  cleanup_firewall
+  [[ $sleeps == 0 ]]
+  touch "$tmp/address"
+  cleanup_firewall
+  [[ $sleeps == 50 ]]
+  sleeps=0 finish=51
+  touch "$tmp/address"
+  if cleanup_firewall; then exit 1; fi
+  [[ $sleeps == 50 && -f $tmp/address ]]
+)
+
 classify_failure "failed to add the hotspot profile: invalid settings" "Start failed"
 [[ $FAIL_TITLE == *"create the hotspot profile" ]]
 classify_failure "failed to add the hotspot profile: Not authorized" "Start failed"

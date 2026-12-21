@@ -92,7 +92,11 @@ Panel {
   readonly property color hairline: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
   // The kit's controls look the same enabled or not, so settings that are
   // locked while the hotspot runs are dimmed to read as locked.
-  readonly property real settingsOpacity: settingsEditable ? 1 : 0.72
+  property real settingsOpacity: settingsEditable ? 1 : 0.72
+  Behavior on settingsOpacity {
+    enabled: root.opened
+    NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+  }
   property string ssid: "Omaspot"
   property string password: ""
   property string band: "2.4"
@@ -580,21 +584,6 @@ Panel {
     channelMode = value
     requestSaveState()
   }
-  function setChannel(value) {
-    if (!settingsEditable) return
-    channel = value
-    requestSaveState()
-  }
-  function setSsid(value) {
-    if (!settingsEditable) return
-    ssid = value
-    requestSaveState()
-  }
-  function setPassword(value) {
-    if (!settingsEditable) return
-    password = value
-    requestSaveState()
-  }
 
   function cancelPendingPaste() {
     pasteTargetField = null
@@ -611,13 +600,13 @@ Panel {
     var result = Model.replaceTextRange(field.text, start, end, insertion, limit, isChannel)
     if (result === null) return false
 
-    if (field === channelField) {
-      if (result.text !== field.text) root.setChannel(result.text)
-    } else if (field === ssidField) {
-      if (result.text !== field.text) root.setSsid(result.text)
-    } else if (field === passwordField) {
-      if (result.text !== field.text) root.setPassword(result.text)
-    } else return false
+    if (!isChannel && field !== ssidField && field !== passwordField) return false
+    if (result.text !== field.text) {
+      if (isChannel) channel = result.text
+      else if (field === ssidField) ssid = result.text
+      else password = result.text
+      requestSaveState()
+    }
 
     Qt.callLater(function() {
       if (root.opened && root.settingsEditable && field.activeFocus && field.text === result.text) {
@@ -1011,6 +1000,58 @@ Panel {
     scheduleQr()
   }
 
+  component PanelText: Text {
+    textFormat: Text.PlainText
+    font.family: Style.font.family
+    font.pixelSize: root.fontCaption
+    color: Commons.Color.muted
+  }
+
+  component FieldLabel: PanelText {
+    color: root.labelColor
+    font.bold: true
+  }
+
+  component SettingLabel: FieldLabel {
+    width: root.settingsLabelWidth
+    anchors.verticalCenter: parent.verticalCenter
+  }
+
+  component SettingsRow: Row {
+    opacity: root.settingsOpacity
+    width: parent.width
+    spacing: Style.space(10)
+  }
+
+  component ChoiceGroup: Rectangle {
+    default property alias choices: buttons.data
+    anchors.verticalCenter: parent.verticalCenter
+    width: buttons.implicitWidth + Style.space(6)
+    height: buttons.implicitHeight + Style.space(6)
+    radius: Style.cornerRadius
+    color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+    border.color: root.hairline
+    border.width: Math.max(1, Style.space(1))
+    Row {
+      id: buttons
+      anchors.centerIn: parent
+      spacing: Style.space(2)
+    }
+  }
+
+  component Choice: Button {
+    fontSize: root.fontBody
+    enabled: root.opened && root.settingsEditable
+  }
+
+  component SettingField: TextField {
+    id: field
+    font.pixelSize: root.fontBody
+    enabled: root.opened && root.settingsEditable
+    readOnly: true
+    Keys.onPressed: function(event) { root.handleFieldKey(field, event) }
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -1121,22 +1162,18 @@ Panel {
         visible: root.confirming
         width: parent.width
         spacing: Style.space(10)
-        Text {
+        PanelText {
           visible: !root.confirmRemoval
           width: parent.width
-          textFormat: Text.PlainText
           wrapMode: Text.Wrap
-          font.family: Style.font.family
           font.pixelSize: root.fontBody
           font.bold: true
           color: root.foreground
           text: root.setupTitle
         }
-        Text {
+        PanelText {
           width: parent.width
-          textFormat: Text.PlainText
           wrapMode: Text.Wrap
-          font.family: Style.font.family
           font.pixelSize: root.fontBody
           color: root.foreground
           text: root.confirmRemoval ? strings.t("integration.removeHint")
@@ -1242,13 +1279,11 @@ Panel {
             anchors.centerIn: parent
             spacing: Style.space(6)
             visible: !(root.hotspotActive && (root.qrReady || root.qrFailed))
-            Text {
+            PanelText {
               anchors.horizontalCenter: parent.horizontalCenter
-              textFormat: Text.PlainText
               text: "\u{f0432}"
               color: root.foreground
               opacity: root.busy || root.hotspotActive ? 0.55 : 0.22
-              font.family: Style.font.family
               font.pixelSize: Style.font.display * 1.6
               Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
               // Breathes while the AP is coming up (or its code is still
@@ -1262,13 +1297,9 @@ Panel {
                 NumberAnimation { from: 0.88; to: 1; duration: Style.duration(240); easing.type: Easing.OutCubic }
               }
             }
-            Text {
+            PanelText {
               anchors.horizontalCenter: parent.horizontalCenter
-              textFormat: Text.PlainText
               text: root.hotspotActive ? strings.t("ui.generating.progress") : root.busy ? root.statusLabel : strings.t("ui.off")
-              color: Commons.Color.muted
-              font.family: Style.font.family
-              font.pixelSize: root.fontCaption
             }
           }
           Button {
@@ -1323,32 +1354,25 @@ Panel {
                 height: chipText.implicitHeight + Style.space(6)
                 radius: height / 2
                 color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06)
-                Text {
+                PanelText {
                   id: chipText
                   anchors.centerIn: parent
-                  textFormat: Text.PlainText
                   text: modelData
                   color: root.foreground
                   opacity: 0.85
-                  font.family: Style.font.family
-                  font.pixelSize: root.fontCaption
                 }
               }
             }
           }
 
-          Text {
+          PanelText {
             width: parent.width
-            textFormat: Text.PlainText
             text: root.hotspotActive && root.qrFailed ? strings.t("qr.failed")
               : root.hotspotActive ? (root.qrReady ? strings.t("qr.scan") : "")
               : root.status === "starting" ? strings.t("ui.starting.hotspot.progress")
               : root.status === "stopping" ? strings.t("ui.stopping.hotspot.progress")
               : strings.t("qr.off")
-            color: Commons.Color.muted
             wrapMode: Text.Wrap
-            font.family: Style.font.family
-            font.pixelSize: root.fontCaption
           }
         }
       }
@@ -1393,34 +1417,26 @@ Panel {
           Row {
             width: parent.width
             spacing: Style.space(8)
-            Text {
+            PanelText {
               id: errorIcon
-              textFormat: Text.PlainText
               text: "\u{f0028}"
               color: Commons.Color.urgent
-              font.family: Style.font.family
               font.pixelSize: root.fontBody
             }
-            Text {
+            PanelText {
               width: parent.width - errorIcon.width - parent.spacing
-              textFormat: Text.PlainText
               text: root.errorInfo.title
               color: root.foreground
               wrapMode: Text.Wrap
-              font.family: Style.font.family
               font.pixelSize: root.fontBodySmall
               font.bold: true
             }
           }
-          Text {
+          PanelText {
             width: parent.width
             visible: root.errorInfo.hint !== ""
-            textFormat: Text.PlainText
             text: root.errorInfo.hint
-            color: Commons.Color.muted
             wrapMode: Text.Wrap
-            font.family: Style.font.family
-            font.pixelSize: root.fontCaption
           }
           Item {
             width: parent.width
@@ -1472,14 +1488,10 @@ Panel {
             text: strings.t("ui.connected.devices")
             foreground: root.foreground
           }
-          Text {
+          PanelText {
             visible: root.namesNeedDnsmasq
             anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
             text: strings.t("ui.names.need.dnsmasq")
-            color: Commons.Color.muted
-            font.family: Style.font.family
-            font.pixelSize: root.fontCaption
           }
           Rectangle {
             id: countBadge
@@ -1501,31 +1513,24 @@ Panel {
                 if (root.opened && countBadge.visible && !badgePop.running && Style.duration(1000) > 0) badgePop.start()
               }
             }
-            Text {
+            PanelText {
               id: countText
               anchors.centerIn: parent
-              textFormat: Text.PlainText
               text: Commons.I18n.formatNumber(root.connectedCount)
               color: Commons.Color.accent
-              font.family: Style.font.family
-              font.pixelSize: root.fontCaption
               font.bold: true
             }
           }
         }
 
-        Text {
+        PanelText {
           width: parent.width
           visible: root.connectedCount === 0
-          textFormat: Text.PlainText
           text: !root.scanAvailable ? strings.t("devices.scanning")
             : root.idleShutdown === "off" ? strings.t("devices.waiting")
             : root.idleMinutesLeft <= 1 ? strings.t("status.idleSoon")
             : strings.tn("status.idle", root.idleMinutesLeft).arg(Commons.I18n.formatNumber(root.idleMinutesLeft))
           wrapMode: Text.Wrap
-          color: Commons.Color.muted
-          font.family: Style.font.family
-          font.pixelSize: root.fontCaption
         }
 
         ListView {
@@ -1571,43 +1576,31 @@ Panel {
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(10)
 
-              Text {
+              PanelText {
                 id: deviceIcon
-                textFormat: Text.PlainText
                 text: "\u{f011c}"
                 color: Commons.Color.accent
-                font.family: Style.font.family
                 font.pixelSize: root.fontBody
                 anchors.verticalCenter: parent.verticalCenter
               }
               Column {
                 width: deviceRowInner.width - deviceIcon.width - deviceIp.width - deviceRowInner.spacing * 2
                 anchors.verticalCenter: parent.verticalCenter
-                Text {
+                PanelText {
                   width: parent.width
-                  textFormat: Text.PlainText
                   text: modelData.name
                   color: root.foreground
                   elide: Text.ElideRight
-                  font.family: Style.font.family
                   font.pixelSize: root.fontBodySmall
                 }
-                Text {
-                  textFormat: Text.PlainText
+                PanelText {
                   text: strings.t("ui.connected")
-                  color: Commons.Color.muted
-                  font.family: Style.font.family
-                  font.pixelSize: root.fontCaption
                 }
               }
-              Text {
+              PanelText {
                 id: deviceIp
-                textFormat: Text.PlainText
                 text: modelData.ip !== "*" ? modelData.ip : ""
-                color: Commons.Color.muted
                 anchors.verticalCenter: parent.verticalCenter
-                font.family: Style.font.family
-                font.pixelSize: root.fontCaption
               }
             }
           }
@@ -1629,21 +1622,16 @@ Panel {
           text: strings.t("ui.network.settings")
           foreground: root.foreground
         }
-        Text {
+        PanelText {
           anchors.right: parent.right
           anchors.verticalCenter: settingsHeader.verticalCenter
           visible: !root.settingsEditable
-          textFormat: Text.PlainText
           text: root.hotspotActive ? "\u{f033e}  " + strings.t("settings.locked") : "\u{f033e}  " + strings.t("settings.busy")
-          color: Commons.Color.muted
-          font.family: Style.font.family
-          font.pixelSize: root.fontCaption
         }
       }
 
       Dropdown {
         opacity: root.settingsOpacity
-        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         id: upstreamDropdown
         enabled: root.opened && root.settingsEditable
         width: parent.width
@@ -1654,100 +1642,39 @@ Panel {
         onChanged: root.setUpstream(value)
       }
 
-      // Label column at a fixed width so the two segmented rows line up.
-      Row {
-        opacity: root.settingsOpacity
-        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-        width: parent.width
-        spacing: Style.space(10)
-        Text {
-          width: root.settingsLabelWidth
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: strings.t("ui.band")
-          color: root.labelColor
-          font.family: Style.font.family
-          font.pixelSize: root.fontCaption
-          font.bold: true
-        }
-        Rectangle {
-          width: bandRow.implicitWidth + Style.space(6)
-          height: bandRow.implicitHeight + Style.space(6)
-          radius: Style.cornerRadius
-          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
-          border.color: root.hairline
-          border.width: Math.max(1, Style.space(1))
-          Row {
-            id: bandRow
-            anchors.centerIn: parent
-            spacing: Style.space(2)
-            Button {
-              fontSize: root.fontBody
-              text: "2.4 GHz"
-              enabled: root.opened && root.settingsEditable
-              selected: root.band === "2.4"
-              onClicked: root.setBand("2.4")
-            }
-            Button {
-              fontSize: root.fontBody
-              text: "5 GHz"
-              enabled: root.opened && root.settingsEditable
-              selected: root.band === "5"
-              onClicked: root.setBand("5")
-            }
+      SettingsRow {
+        SettingLabel { text: strings.t("ui.band") }
+        ChoiceGroup {
+          Choice {
+            text: "2.4 GHz"
+            selected: root.band === "2.4"
+            onClicked: root.setBand("2.4")
+          }
+          Choice {
+            text: "5 GHz"
+            selected: root.band === "5"
+            onClicked: root.setBand("5")
           }
         }
       }
 
-      Row {
-        opacity: root.settingsOpacity
-        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-        width: parent.width
-        spacing: Style.space(10)
-        Text {
-          width: root.settingsLabelWidth
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: strings.t("ui.channel")
-          color: root.labelColor
-          font.family: Style.font.family
-          font.pixelSize: root.fontCaption
-          font.bold: true
-        }
-        Rectangle {
-          anchors.verticalCenter: parent.verticalCenter
-          width: channelModeRow.implicitWidth + Style.space(6)
-          height: channelModeRow.implicitHeight + Style.space(6)
-          radius: Style.cornerRadius
-          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
-          border.color: root.hairline
-          border.width: Math.max(1, Style.space(1))
-          Row {
-            id: channelModeRow
-            anchors.centerIn: parent
-            spacing: Style.space(2)
-            Button {
-              fontSize: root.fontBody
-              text: strings.t("ui.auto")
-              enabled: root.opened && root.settingsEditable
-              selected: root.channelMode === "auto"
-              onClicked: root.setChannelMode("auto")
-            }
-            Button {
-              fontSize: root.fontBody
-              text: strings.t("ui.manual")
-              enabled: root.opened && root.settingsEditable
-              selected: root.channelMode === "manual"
-              onClicked: root.setChannelMode("manual")
-            }
+      SettingsRow {
+        SettingLabel { text: strings.t("ui.channel") }
+        ChoiceGroup {
+          Choice {
+            text: strings.t("ui.auto")
+            selected: root.channelMode === "auto"
+            onClicked: root.setChannelMode("auto")
+          }
+          Choice {
+            text: strings.t("ui.manual")
+            selected: root.channelMode === "manual"
+            onClicked: root.setChannelMode("manual")
           }
         }
-        TextField {
-          font.pixelSize: root.fontBody
+        SettingField {
           id: channelField
           anchors.verticalCenter: parent.verticalCenter
-          enabled: root.opened && root.settingsEditable
-          readOnly: true
           visible: root.channelMode === "manual"
           opacity: visible ? 1 : 0
           Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
@@ -1755,116 +1682,66 @@ Panel {
           text: root.channel
           placeholderText: root.band === "5" ? "149" : "1"
           validator: IntValidator { bottom: 1; top: 165 }
-          Keys.onPressed: function(event) { root.handleFieldKey(channelField, event) }
         }
       }
 
-      // On Auto the backend follows the band of the Wi-Fi network being
-      // shared, which can differ from the band selected above.
-      Text {
+      PanelText {
         visible: root.channelMode === "auto" && root.settingsEditable
         width: parent.width - root.settingsLabelWidth - Style.space(10)
         x: LayoutMirroring.enabled ? 0 : parent.width - width
-        textFormat: Text.PlainText
         text: strings.t("network.autoHint")
-        color: Commons.Color.muted
         wrapMode: Text.Wrap
-        font.family: Style.font.family
-        font.pixelSize: root.fontCaption
       }
 
-      Row {
-        opacity: root.settingsOpacity
-        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-        width: parent.width
-        spacing: Style.space(10)
-        Text {
-          width: root.settingsLabelWidth
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: strings.t("ui.idle.off")
-          color: root.labelColor
-          font.family: Style.font.family
-          font.pixelSize: root.fontCaption
-          font.bold: true
-        }
-        Rectangle {
-          anchors.verticalCenter: parent.verticalCenter
-          width: idleRow.implicitWidth + Style.space(6)
-          height: idleRow.implicitHeight + Style.space(6)
-          radius: Style.cornerRadius
-          color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
-          border.color: root.hairline
-          border.width: Math.max(1, Style.space(1))
-          Row {
-            id: idleRow
-            anchors.centerIn: parent
-            spacing: Style.space(2)
-            Button {
-              fontSize: root.fontBody
-              text: strings.t("ui.off")
-              enabled: root.opened && root.settingsEditable
-              selected: root.idleShutdown === "off"
-              onClicked: root.setIdleShutdown("off")
-            }
-            Button {
-              fontSize: root.fontBody
-              text: strings.t("ui.15.min")
-              enabled: root.opened && root.settingsEditable
-              selected: root.idleShutdown === "15"
-              onClicked: root.setIdleShutdown("15")
-            }
-            Button {
-              fontSize: root.fontBody
-              text: strings.t("ui.30.min")
-              enabled: root.opened && root.settingsEditable
-              selected: root.idleShutdown === "30"
-              onClicked: root.setIdleShutdown("30")
-            }
+      SettingsRow {
+        SettingLabel { text: strings.t("ui.idle.off") }
+        ChoiceGroup {
+          Choice {
+            text: strings.t("ui.off")
+            selected: root.idleShutdown === "off"
+            onClicked: root.setIdleShutdown("off")
+          }
+          Choice {
+            text: strings.t("ui.15.min")
+            selected: root.idleShutdown === "15"
+            onClicked: root.setIdleShutdown("15")
+          }
+          Choice {
+            text: strings.t("ui.30.min")
+            selected: root.idleShutdown === "30"
+            onClicked: root.setIdleShutdown("30")
           }
         }
       }
 
-      Row {
-        opacity: root.settingsOpacity
-        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-        width: parent.width
-        spacing: Style.space(10)
+      SettingsRow {
         Column {
           width: (parent.width - parent.spacing) / 2
           spacing: Style.space(4)
-          Text { textFormat: Text.PlainText; text: strings.t("ui.hotspot.name"); color: root.labelColor; font.family: Style.font.family; font.pixelSize: root.fontCaption; font.bold: true }
-          TextField {
-            font.pixelSize: root.fontBody
+          FieldLabel { text: strings.t("ui.hotspot.name") }
+          SettingField {
             id: ssidField
-            enabled: root.opened && root.settingsEditable
-            readOnly: true
             width: parent.width
             text: root.ssid
             placeholderText: "Omaspot"
-            Keys.onPressed: function(event) { root.handleFieldKey(ssidField, event) }
           }
         }
         Column {
           width: (parent.width - parent.spacing) / 2
           spacing: Style.space(4)
-          Text { textFormat: Text.PlainText; text: strings.t("ui.security.key"); color: root.labelColor; font.family: Style.font.family; font.pixelSize: root.fontCaption; font.bold: true }
+          FieldLabel { text: strings.t("ui.security.key") }
           Row {
             width: parent.width
             spacing: Style.space(4)
-            TextField {
-              font.pixelSize: root.fontBody
+            SettingField {
               // The kit spaces masked dots from font.pixelSize, which reads the
               // font it is writing and loops; same spacing, from the source size.
               font.letterSpacing: !root.passwordVisible && text.length > 0 ? Math.round(root.fontBody * 0.25) : 0
               id: passwordField
-              enabled: root.opened && root.settingsEditable
-              readOnly: true
               width: parent.width - showPassword.width - parent.spacing
               text: root.password
               password: !root.passwordVisible
               placeholderText: "8+ characters"
-              Keys.onPressed: function(event) { root.handleFieldKey(passwordField, event) }
             }
             Button {
               fontSize: root.fontBody
