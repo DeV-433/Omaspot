@@ -5,6 +5,7 @@
   "error.backend": "Could not run the hotspot backend||Check that omaspotctl is executable.",
   "error.ethernet": "Ethernet required||Connect Ethernet and make it your default internet connection.",
   "error.noSource": "No internet connection to share||Connect Ethernet and try again.",
+  "error.settingsSave": "Could not save hotspot settings||Check file permissions and available disk space.",
   "error.settings": "Could not open hotspot settings||Check that you can read and write the Omaspot settings file.",
   "error.networkManager": "Check that NetworkManager is running.",
   "error.permissions": "Hotspot settings may be readable by others||Check the permissions on the Omaspot settings file. It contains your Wi-Fi key.",

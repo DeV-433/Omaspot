@@ -141,6 +141,18 @@ from 8.72 to 4.53 ms. Both improved in all 60 pairs. Teardown improved
 in 39 pairs and was more variable. Separate sequential runs varied with
 host load, so compare measurements within the same test.
 
+### Direct route lookup
+
+The helper now uses Linux rtnetlink to check the chosen interface before
+and after adding rules. This replaces two external route queries while
+preserving the check for a more specific route overriding Ethernet.
+
+In 60 single-CPU pairs alternating the previous version (`febe9a9`) with
+this version, median activation fell from 6.08 to 4.16 ms and reapply from
+4.61 to 3.60 ms. The new version was faster in 60 and 54 pairs respectively.
+Median teardown was 12.54 versus 10.43 ms with only 38 wins. The private
+namespace used real kernel routes and filters with a simulated Wi-Fi AP.
+
 ## Limitations
 
 - A dispatcher depends on receiving an event. If NetworkManager crashes

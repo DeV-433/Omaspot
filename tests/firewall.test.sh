@@ -155,6 +155,11 @@ done
 ip route del default
 if event up >"$HOME/rejected" 2>&1; then exit 1; fi
 ip route add default via 192.0.2.254 dev eth0
+# A more specific route can override the approved default interface.
+ip route add 1.1.1.1/32 dev wlan0
+if event up >"$HOME/rejected" 2>&1; then exit 1; fi
+[[ $(iptables -S) == "$baseline" && ! -e $state/ready ]]
+ip route del 1.1.1.1/32 dev wlan0
 ip addr add 10.42.1.1/24 dev wlan0
 if event up >"$HOME/rejected" 2>&1; then exit 1; fi
 ip addr del 10.42.1.1/24 dev wlan0
