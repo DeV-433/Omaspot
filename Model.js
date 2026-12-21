@@ -4,7 +4,7 @@
 function defaults() {
   return {
     ssid: "Omaspot",
-    password: "omaspot123",
+    password: "",
     band: "2.4",
     channelMode: "auto",
     channel: "1",
@@ -242,12 +242,16 @@ function validChannelForBand(band, value) {
 // Wi-Fi limits the network name to 32 bytes, not characters, so an accent or
 // an emoji costs more than one.
 function utf8Length(text) {
-  return unescape(encodeURIComponent(String(text || ""))).length
+  try {
+    return unescape(encodeURIComponent(String(text || ""))).length
+  } catch (e) {
+    return Infinity // An unpaired surrogate cannot be encoded as UTF-8.
+  }
 }
 
 function validate(strings, state) {
   var errors = []
-  if (!state.ssid || state.ssid.length < 1 || utf8Length(state.ssid) > 32)
+  if (!state.ssid || /[\x00-\x1f\x7f\x85\u2028\u2029]/.test(state.ssid) || utf8Length(state.ssid) > 32)
     errors.push(strings.t("validation.name"))
   if (!state.password || state.password.length < 8 || state.password.length > 63)
     errors.push(strings.t("validation.length"))

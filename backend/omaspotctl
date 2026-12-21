@@ -17,7 +17,7 @@
 #              unexpected stop, the diagnostic report follows the line.
 #   doctor     ok|missing <TAB> command <TAB> package <TAB> level, then an
 #              optional validated install line.
-#   interfaces device <TAB> type <TAB> state, per Wi-Fi/ethernet device.
+#   interfaces device <TAB> type <TAB> state, per Ethernet source.
 #   start      wifi upstream band channel-mode channel; credentials
 #              (SSID, passphrase) arrive on stdin, never in argv.
 #   stop       wifi-iface-or-auto
@@ -41,20 +41,17 @@ LOG_FILE="$RUN_DIR/networkmanager.log"
 # poll tell a shutdown (say nothing) from an unexpected stop (say so), and
 # is removed on the first inactive poll.
 ACTIVE_MARKER="$RUN_DIR/was-active"
-# "<wifi-iface> <upstream-iface>" once the UFW rules for that pair have
-# been added (see ensure_firewall_rules). UFW rules persist across
-# reboots, so this marker only ever needs to be rewritten when the pair
-# changes; deleting it forces the rules to be re-added on next start.
-FIREWALL_MARKER="$RUN_DIR/firewall-rules"
+PROFILE_FILE="$RUN_DIR/profile-uuid"
+FIREWALL_MARKER="$RUN_DIR/runtime-firewall"
+PROFILE_UUID=''
+export LC_ALL=C.UTF-8
+export LANGUAGE=C
 # Avoid spawning dirname and subshells on every background poll.
 BACKEND_DIR="${BASH_SOURCE[0]%/*}"
 [[ $BACKEND_DIR != "${BASH_SOURCE[0]}" ]] || BACKEND_DIR=.
 PLUGIN_DIR="$BACKEND_DIR/.."
 
-# Set by find_active_ap: the device NetworkManager reports for our profile,
-# and the interface that is actually in AP mode (the two differ when NM
-# creates a virtual AP interface next to a station-mode radio).
-AP_DEVICE=''
+# Only use the device attached to the recorded UUID.
 AP_IFACE=''
 # Set by classify_failure.
 FAIL_TITLE=''
@@ -211,7 +208,7 @@ print_error_report() {
   printf 'NetworkManager: %s\n' "$(nmcli --version 2>/dev/null || echo unknown)"
   printf 'Packages: %s\n' "$(pacman -Q networkmanager dnsmasq python-gobject 2>/dev/null | paste -sd'; ' || echo unknown)"
   printf '\n## omaspotctl output\n```\n%s\n```\n' "${log:-(empty)}"
-  printf '\n## Hotspot profile (secrets hidden)\n```\n%s\n```\n' "$(nmcli connection show id "$CON_ID" 2>&1 || true)"
+  printf '\n## Hotspot profile (secrets hidden)\n```\n%s\n```\n' "$(if valid_uuid "$PROFILE_UUID"; then nmcli connection show uuid "$PROFILE_UUID" 2>&1; fi)"
   printf '\n## Wireless devices (iw dev)\n```\n%s\n```\n' "$(iw dev 2>&1 || true)"
   printf '\n## rfkill\n```\n%s\n```\n' "$(rfkill list 2>&1 || true)"
   printf '\n## Links (ip -br addr)\n```\n%s\n```\n' "$(ip -br addr 2>&1 || true)"
@@ -221,39 +218,25 @@ print_error_report() {
       | grep -iE 'hotspot|dnsmasq|dhcp|activation|failed|error|wlp|wlan|ap0' | tail -n 60)"
 }
 
-# True while our profile is active. Sets AP_DEVICE (the NetworkManager
-# device) and AP_IFACE (the interface actually in AP mode).
+valid_uuid() {
+  [[ $1 =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]
+}
+
 find_active_ap() {
   AP_INFO=''
-  AP_DEVICE=''
   AP_IFACE=''
-  # Exit 2 distinguishes an unavailable service from an inactive profile.
-  local device type state connection devices
-  devices="$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null)" || return 2
-  while IFS=: read -r device type state connection; do
-    [ -n "$device" ] || continue
-    [ "$connection" = "$CON_ID" ] || continue
-    AP_DEVICE="$device"
-    break
+  local device type state uuid devices
+  devices="$(nmcli -t -f DEVICE,TYPE,STATE,CON-UUID device status 2>/dev/null)" || return 2
+  PROFILE_UUID="$(read_state_line "$PROFILE_FILE")"
+  valid_uuid "$PROFILE_UUID" || return 1
+  while IFS=: read -r device type state uuid; do
+    [[ $type == wifi && $uuid == "$PROFILE_UUID" ]] || continue
+    valid_iface "$device" || continue
+    AP_IFACE="$device"
+    AP_INFO="$(iw dev "$device" info 2>/dev/null || true)"
+    return 0
   done <<<"$devices"
-  [ -n "$AP_DEVICE" ] || return 1
-
-  AP_IFACE="$AP_DEVICE"
-  if command -v iw >/dev/null 2>&1; then
-    local found
-    AP_INFO="$(iw dev "$AP_DEVICE" info 2>/dev/null || true)"
-    if [[ ! $AP_INFO =~ type[[:space:]]*AP([[:space:]]|$) ]]; then
-      # NetworkManager put the AP on a virtual interface of its own; find
-      # AP-mode interfaces by scanning every phy's interface list.
-      found="$(iw dev 2>/dev/null \
-        | awk '/^\tInterface / { name = $2 } /^\t\ttype[[:space:]]*AP([[:space:]]|$)/ { print name; exit }')"
-      if [ -n "$found" ]; then
-        AP_IFACE="$found"
-        AP_INFO=''
-      fi
-    fi
-  fi
-  return 0
+  return 1
 }
 
 # Channel and frequency (MHz) the running AP actually transmits on, as
@@ -271,17 +254,21 @@ ap_channel() {
   done <<<"$info"
 }
 
-# Band of the network iface is connected to as a client: 2.4 or 5. Fails when
-# it is not connected (or on 6 GHz, which neither backend can host).
-station_band() {
-  local freq
-  command -v iw >/dev/null 2>&1 || return 1
-  freq="$(iw dev "$1" link 2>/dev/null | awk '$1 == "freq:" { print int($2); exit }')"
-  case "$freq" in '' | *[!0-9]*) return 1 ;; esac
-  if [ "$freq" -lt 3000 ]; then printf '2.4'
-  elif [ "$freq" -lt 5925 ]; then printf '5'
-  else return 1
-  fi
+# Prefer a free AP-capable radio. Never sacrifice the default route.
+select_wifi() {
+  local devices device type state fallback='' blocked=''
+  devices="$(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null)" ||
+    die "$(fmt_error "NetworkManager is unavailable" "Check the service with systemctl status NetworkManager")"
+  while IFS=: read -r device type state; do
+    [[ $type == wifi && $device != p2p-* ]] || continue
+    valid_iface "$device" || continue
+    [[ $device != "$1" ]] || { blocked="$device"; continue; }
+    [[ $state == disconnected || $state == connected ]] || continue
+    [[ $(nmcli -g WIFI-PROPERTIES.AP device show "$device" 2>/dev/null) == yes ]] || continue
+    if [[ $state == disconnected ]]; then printf '%s' "$device"; return; fi
+    fallback="${fallback:-$device}"
+  done <<<"$devices"
+  printf '%s' "${fallback:-$blocked}"
 }
 
 # Status line: state, interface, pid, upstream, stop reason, then for an
@@ -324,6 +311,8 @@ status() {
   fi
 
   if [ -e "$ACTIVE_MARKER" ]; then
+    exec 9>"$RUN_DIR/action.lock" || return 1
+    flock -n 9 || { printf 'unknown\n'; return 1; }
     rm -f -- "$ACTIVE_MARKER" 2>/dev/null || true
     # A user-owned profile deactivates at logout and shutdown; only the
     # shutdown case must stay silent in the panel.
@@ -331,6 +320,7 @@ status() {
       print_inactive_shutdown
       return 0
     fi
+    cleanup_firewall || { print_inactive "Could not remove temporary hotspot firewall rules"; return 1; }
   fi
   print_inactive
 }
@@ -341,7 +331,6 @@ interfaces() {
     | while IFS=: read -r device type state connection; do
         [ -n "$device" ] || continue
         case "$type" in
-          wifi) printf '%s\twifi\t%s\n' "$device" "$state" ;;
           ethernet) printf '%s\tethernet\t%s\n' "$device" "$state" ;;
         esac
       done
@@ -372,13 +361,11 @@ start_nm() {
 
   IFS= read -r ssid || true
   IFS= read -r password || true
-  if [ "$wifi" = auto ] || [ -z "$wifi" ]; then
-    wifi="$(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null \
-      | awk -F: '$2 == "wifi" && $1 !~ /^p2p-/ && $3 != "unavailable" { print $1; exit }')" \
-      || die "$(fmt_error "NetworkManager is unavailable" "Check the service with systemctl status NetworkManager")"
-  fi
   local default_upstream=''
   default_upstream="$(auto_upstream_interface || true)"
+  if [[ $wifi == auto || -z $wifi ]]; then
+    wifi="$(select_wifi "$default_upstream")" || return 1
+  fi
   [ -n "$wifi" ] || die "$(fmt_error "No Wi-Fi adapter is available" "Turn Wi-Fi on and check that NetworkManager can see your adapter.")"
   [ -n "$ssid" ] || die "Hotspot name is empty"
   # Wi-Fi counts the name in bytes, so measure bytes, not characters.
@@ -411,16 +398,24 @@ start_nm() {
     fi
   fi
 
-  # Sharing Wi-Fi over Wi-Fi: most cards host the AP only on the channel
-  # their own connection already uses. On Auto, request that band;
-  # NetworkManager pins the AP channel to the station's when they share.
-  if [ "$channel_mode" = auto ]; then
-    local link_band
-    link_band="$(station_band "$wifi")" && band="$link_band"
+  local source_type
+  source_type="$(nmcli -g GENERAL.TYPE device show "$default_upstream" 2>/dev/null)" ||
+    die "Could not verify internet source"
+  if [[ $default_upstream == "$wifi" || $source_type == wifi* ]]; then
+    die "$(fmt_error "Wi-Fi sharing is disabled" "Make Ethernet the default route and try again.")"
   fi
+  [[ -n $source_type ]] || die "Could not verify internet source"
+  need iw
+  need dnsmasq
+  if command -v ufw >/dev/null 2>&1; then
+    need pkexec
+    need iptables
+  fi
+  need python3
+  bindings_available || die "$(fmt_error "NetworkManager Python bindings are missing" "Install them with yay -S --needed python-gobject")"
 
   if find_active_ap; then
-    die "A NetworkManager hotspot is already running on $AP_DEVICE"
+    die "A NetworkManager hotspot is already running on $AP_IFACE"
   elif [[ $? == 2 ]]; then
     die "$(fmt_error "NetworkManager is unavailable" "Check the service with systemctl status NetworkManager")"
   fi
@@ -444,46 +439,34 @@ start_nm() {
   chmod 0600 "$LOG_FILE" 2>/dev/null || true
   append_log "start: wifi=$wifi upstream(default route)=$default_upstream band=$band channel=$channel_arg width=$width"
 
-  # A station connection on the same card blocks NM's AP: the supplicant
-  # refuses to start AP functionality alongside STA on tested hardware
-  # and activation times out (and NM drops the station connection in
-  # the attempt anyway). Sharing *via* that station connection is
-  # therefore refused up front; with a wired upstream the station is
-  # disconnected first -- it is not the connection being shared.
-  if iw dev "$wifi" link 2>/dev/null | grep -q '^Connected to'; then
-    if [ "$default_upstream" = "$wifi" ]; then
-      die "$(fmt_error "Wi-Fi adapter already in use" "$wifi provides your internet connection. Make Ethernet the default route and try again.")"
-    fi
-    append_log "start: disconnecting station Wi-Fi on $wifi (same-card AP needs the radio free)"
-    nmcli device disconnect "$wifi" >>"$LOG_FILE" 2>&1 || true
-    sleep 1
-  fi
-
-  # Replace any previous Omaspot profile wholesale: SSID, passphrase and
-  # channel then always match what the panel asked for, and no secret ever
-  # transits a command line on the modify path. Deleting our user-owned
-  # profile needs no admin prompt in an active session.
-  if nmcli -t -f NAME connection show 2>/dev/null | grep -Fxq -- "$CON_ID"; then
-    if ! nmcli connection delete id "$CON_ID" >>"$LOG_FILE" 2>&1; then
-      fail_start "$password" "start: delete previous profile failed" "Could not replace the previous hotspot profile"
-      return 1
+  cleanup_firewall || die "Could not remove previous hotspot firewall rules"
+  local link profiles new_uuid
+  link="$(iw dev "$wifi" link 2>/dev/null)" || die "Could not verify Wi-Fi adapter state"
+  if valid_uuid "$PROFILE_UUID"; then
+    profiles="$(nmcli -t -f UUID connection show)" || die "Cannot inspect NetworkManager profiles"
+    if grep -Fxq -- "$PROFILE_UUID" <<<"$profiles"; then
+      nmcli connection delete uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1 || {
+        fail_start "$password" "start: delete previous profile failed" "Could not replace the previous hotspot profile"
+        return 1
+      }
     fi
   fi
 
-  # Credentials go to the helper on stdin; nothing secret reaches argv.
-  if ! printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$ssid" "$password" "$wifi" "$band_char" "$channel_arg" "$width" \
-      | python3 "$BACKEND_DIR/nm-add-profile.py" "$CON_ID" >>"$LOG_FILE" 2>&1; then
+  if ! new_uuid="$(printf '%s\n' "$ssid" "$password" "$wifi" "$band_char" "$channel_arg" "$width" \
+      | python3 "$BACKEND_DIR/nm-add-profile.py" "$CON_ID" 2>>"$LOG_FILE")" || ! valid_uuid "$new_uuid"; then
     fail_start "$password" "start: add profile failed (wifi=$wifi band=$band channel=$channel_arg)" "Could not create the hotspot profile"
     return 1
   fi
+  PROFILE_UUID="$new_uuid"
+  printf '%s\n' "$PROFILE_UUID" >"$PROFILE_FILE" || die "Cannot record hotspot profile UUID"
 
-  if ! ensure_firewall_rules "$wifi" "$default_upstream"; then
-    fail_start "$password" "start: firewall rules failed (wifi=$wifi upstream=$default_upstream)" "Could not apply hotspot firewall rules"
-    return 1
+  [[ $(auto_upstream_interface) == "$default_upstream" ]] || die "Internet source changed during setup"
+  if [[ $link == "Connected to"* ]]; then
+    nmcli device disconnect "$wifi" >>"$LOG_FILE" 2>&1 || die "Could not disconnect station Wi-Fi"
   fi
 
   local out rc context
-  out="$(nmcli -w 30 connection up id "$CON_ID" ifname "$wifi" 2>&1)"
+  out="$(nmcli -w 30 connection up uuid "$PROFILE_UUID" ifname "$wifi" 2>&1)"
   rc=$?
   [ -n "$out" ] && append_log "$out"
   if [ "$rc" -ne 0 ]; then
@@ -498,53 +481,86 @@ start_nm() {
     fi
     return 1
   fi
+  if [[ $(auto_upstream_interface) != "$default_upstream" ]]; then
+    nmcli -w 20 connection down uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1
+    die "Internet source changed while activating the hotspot"
+  fi
+  if ! ensure_firewall_rules "$wifi" "$default_upstream"; then
+    nmcli -w 20 connection down uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1
+    cleanup_firewall || append_log "firewall: rollback incomplete"
+    fail_start "$password" "start: firewall rules failed" "Could not apply hotspot firewall rules"
+    return 1
+  fi
   [ -e "$ACTIVE_MARKER" ] || ( umask 077; : >"$ACTIVE_MARKER" ) 2>/dev/null || true
   return 0
 }
 
-# NetworkManager's shared mode assumes a firewalld-style trusted AP
-# interface (or a default-accept input policy): it NATs and forwards in
-# its own nm-shared table but never opens INPUT for the DHCP/DNS traffic
-# to its dnsmasq. Omarchy enables UFW with default-deny incoming, which
-# silently ate exactly that traffic (the phone associated, then gave up
-# on DHCP) -- create_ap never showed this because it punched its own
-# iptables holes. Add narrow UFW rules for this AP interface out through
-# the default-route upstream instead. UFW rules persist across reboots
-# and are interface-scoped, so they are added once per pair and recorded
-# in FIREWALL_MARKER; this is the backend's one pkexec use, and polkit
-# caches the approval within the session. Left in place at stop: with
-# the AP down they match no traffic.
-ensure_firewall_rules() {
-  local wifi="$1" out_iface="$2"
-  command -v ufw >/dev/null 2>&1 || return 0
-  [ -n "$out_iface" ] || return 0
-  local want="$wifi $out_iface"
-  [ "$(read_state_line "$FIREWALL_MARKER")" = "$want" ] && return 0
+# Use nonpersistent IPv4 rules. Each rule belongs to one activation and
+# can be removed by exact match without touching an administrator's rules.
+firewall_rule() {
+  local action="$1" index="$2" wifi="$3" upstream="$4" addr="$5" uuid="$6"
+  local -a rule
+  case "$index" in
+    1) rule=(INPUT -i "$wifi" -p udp --sport 68 --dport 67 -s 0.0.0.0/32 -d 255.255.255.255/32) ;;
+    2) rule=(INPUT -i "$wifi" -p udp --sport 68 --dport 67 -s "$addr") ;;
+    3|4)
+      local proto=udp
+      [[ $index == 4 ]] && proto=tcp
+      rule=(INPUT -i "$wifi" -p "$proto" --dport 53 -s "$addr" -d "${addr%/*}") ;;
+    5) rule=(FORWARD -i "$wifi" -o "$upstream" -s "$addr") ;;
+    *) return 1 ;;
+  esac
+  local -a cmd=(/usr/bin/iptables -w 5 "$action" "${rule[@]}" -m comment --comment "omaspot-$uuid" -j ACCEPT)
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    timeout 2 omarchy-shell -q omarchy.polkit expect "${cmd[*]}" \
+      "Omaspot: update temporary hotspot firewall rules" >/dev/null 2>&1 || true
+  fi
+  pkexec --user root "${cmd[@]}" >>"$LOG_FILE" 2>&1
+}
 
-  local -a rules=(
-    "allow in on $wifi to any port 67 proto udp"
-    "allow in on $wifi to any port 53 proto udp"
-    "allow in on $wifi to any port 53 proto tcp"
-    "route allow in on $wifi out on $out_iface"
-  )
-  local rule rc
-  for rule in "${rules[@]}"; do
-    # shellcheck disable=SC2086
-    set -- $rule
-    local -a cmd=(/usr/bin/ufw "$@")
-    if command -v omarchy-shell >/dev/null 2>&1; then
-      timeout 2 omarchy-shell -q omarchy.polkit expect "${cmd[*]}" \
-        "Omaspot: let hotspot devices through your firewall" >/dev/null 2>&1 || true
-    fi
-    pkexec --user root "${cmd[@]}" >>"$LOG_FILE" 2>&1
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-      append_log "firewall: ufw rule failed (exit $rc): ${cmd[*]}"
+ensure_firewall_rules() {
+  [[ $1 != "$2" ]] || return 1
+  command -v ufw >/dev/null 2>&1 || return 0
+  local wifi="$1" upstream="$2" addr index rc boot
+  addr="$(ip -4 -o addr show dev "$wifi" scope global | awk 'NR == 1 {print $4}')"
+  valid_ipv4 "${addr%/*}" && [[ $addr == */24 ]] || return 1
+  read -r boot </proc/sys/kernel/random/boot_id || return 1
+  for index in {1..5}; do
+    rc=0
+    firewall_rule -I "$index" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" || rc=$?
+    if (( rc != 0 )); then
+      append_log "firewall: ufw rule failed (exit $rc): insert $index"
       return 1
     fi
+    printf '%s %s %s %s %s %s\n' "$boot" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" "$index" >>"$FIREWALL_MARKER" || return 1
   done
-  secure_run_dir && ( umask 077; printf '%s\n' "$want" >"$FIREWALL_MARKER" ) 2>/dev/null || true
-  return 0
+}
+
+cleanup_firewall() {
+  [[ -f $FIREWALL_MARKER ]] || return 0
+  local boot wifi upstream addr uuid index current rc
+  read -r current </proc/sys/kernel/random/boot_id || return 1
+  : >"$FIREWALL_MARKER.pending" || return 1
+  while read -r boot wifi upstream addr uuid index; do
+    [[ $boot == "$current" ]] || continue
+    valid_iface "$wifi" && valid_iface "$upstream" && valid_uuid "$uuid" &&
+      valid_ipv4 "${addr%/*}" && [[ $addr == */24 && $index =~ ^[1-5]$ ]] || return 1
+    rc=0
+    firewall_rule -D "$index" "$wifi" "$upstream" "$addr" "$uuid" || rc=$?
+    if [[ $rc == 0 ]]; then continue; fi
+    if [[ $rc == 126 || $rc == 127 ]]; then return 1; fi
+    # A firewall reload may already have removed the rule.
+    rc=0
+    firewall_rule -C "$index" "$wifi" "$upstream" "$addr" "$uuid" || rc=$?
+    if [[ $rc != 1 ]]; then
+      printf '%s %s %s %s %s %s\n' "$boot" "$wifi" "$upstream" "$addr" "$uuid" "$index" >>"$FIREWALL_MARKER.pending" || return 1
+    fi
+  done <"$FIREWALL_MARKER"
+  if [[ -s $FIREWALL_MARKER.pending ]]; then
+    mv -f "$FIREWALL_MARKER.pending" "$FIREWALL_MARKER"
+    return 1
+  fi
+  rm -f -- "$FIREWALL_MARKER" "$FIREWALL_MARKER.pending"
 }
 
 stop_nm() {
@@ -556,13 +572,12 @@ stop_nm() {
   find_active_ap || {
     [[ $? == 2 ]] && die "$unavailable"
     rm -f -- "$ACTIVE_MARKER" 2>/dev/null || true
+    cleanup_firewall || die "Could not remove temporary hotspot firewall rules"
     return 0
   }
 
-  # The profile id is unambiguous, so the interface argument (kept for
-  # protocol compatibility) does not gate the stop.
   local out rc
-  out="$(nmcli -w 20 connection down id "$CON_ID" 2>&1)"
+  out="$(nmcli -w 20 connection down uuid "$PROFILE_UUID" 2>&1)"
   rc=$?
   [ -n "$out" ] && append_log "$out"
   if [ "$rc" -ne 0 ]; then
@@ -580,11 +595,12 @@ stop_nm() {
     waited=$((waited + 1))
   done
   if find_active_ap; then
-    die "$(fmt_error "Hotspot is still active" "NetworkManager still lists the hotspot on $AP_DEVICE. Try turning it off again.")"
+    die "$(fmt_error "Hotspot is still active" "NetworkManager still lists the hotspot on $AP_IFACE. Try turning it off again.")"
   elif [[ $? == 2 ]]; then
     die "$unavailable"
   fi
   rm -f -- "$ACTIVE_MARKER" 2>/dev/null || true
+  cleanup_firewall || die "Could not remove temporary hotspot firewall rules"
 }
 
 valid_mac() {
@@ -705,6 +721,9 @@ qr() {
 DEP_SPECS=(
   'nmcli|networkmanager|blocking|yay -S --needed networkmanager'
   'dnsmasq|dnsmasq|blocking|yay -S --needed dnsmasq'
+  'ip|iproute2|blocking|yay -S --needed iproute2'
+  'iw|iw|blocking|yay -S --needed iw'
+  'flock|util-linux|blocking|yay -S --needed util-linux'
   'python3|python|blocking|yay -S --needed python'
 )
 
@@ -712,11 +731,19 @@ DEP_SPECS=(
 # command when missing. Output:
 #   ok|missing <TAB> command <TAB> package <TAB> blocking
 #   install <TAB> yay -S --needed ...
+bindings_available() {
+  python3 -c 'import gi; gi.require_version("NM", "1.0"); from gi.repository import GLib, NM' >/dev/null 2>&1
+}
+
 doctor() {
   local spec cmd package level install present
+  local -a specs=("${DEP_SPECS[@]}")
+  if command -v ufw >/dev/null 2>&1; then
+    specs+=('pkexec|polkit|blocking|' 'iptables|iptables|blocking|')
+  fi
   local -a absent=()
 
-  for spec in "${DEP_SPECS[@]}"; do
+  for spec in "${specs[@]}"; do
     IFS='|' read -r cmd package level install <<<"$spec"
     if command -v "$cmd" >/dev/null 2>&1; then
       present=ok
@@ -727,6 +754,12 @@ doctor() {
     printf '%s\t%s\t%s\t%s\n' "$present" "$cmd" "$package" "$level"
   done
 
+  if bindings_available; then
+    printf 'ok\tgi.NM\tpython-gobject\tblocking\n'
+  else
+    printf 'missing\tgi.NM\tpython-gobject\tblocking\n'
+    absent+=(python-gobject)
+  fi
   if [ "${#absent[@]}" -gt 0 ]; then
     printf 'install\tyay -S --needed'
     for package in "${absent[@]}"; do
@@ -743,6 +776,13 @@ if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 command_name="${1:-}"
 shift || true
 case "$command_name" in
+  start|stop)
+    secure_run_dir || die "Cannot create hotspot state directory"
+    exec 9>"$RUN_DIR/action.lock" || die "Cannot lock hotspot state"
+    flock -n 9 || die "Another hotspot operation is in progress" ;;
+esac
+case "$command_name" in
+  generate-key) python3 -c 'import secrets; print(secrets.token_urlsafe(15))' ;;
   interfaces) interfaces ;;
   status) status ;;
   doctor) [ "$#" -eq 0 ] || die "doctor expects no arguments"; doctor ;;

@@ -16,3 +16,4 @@ jobs:
         run: |
           node tests/model.test.js
           bash tests/backend.test.sh
+          bash tests/lifecycle.test.sh

@@ -16,7 +16,7 @@ const strings = {
 test("defaults are the fresh-install state", () => {
   assert.deepEqual(Model.defaults(), {
     ssid: "Omaspot",
-    password: "omaspot123",
+    password: "",
     band: "2.4",
     channelMode: "auto",
     channel: "1",
@@ -196,4 +196,17 @@ test("failed status checks never report the hotspot as off", () => {
   for (const raw of ["", "unknown\n", "unexpected output"])
     assert.equal(Model.parseStatus(raw).state, "unknown")
   assert.equal(Model.parseStatus("inactive\n").state, "inactive")
+})
+
+test("settings never supply a shared fallback password", () => {
+  for (const raw of ["", "not json", "{}", '{"password":null}'])
+    assert.equal(Model.parseState(raw).password, "")
+  assert.equal(Model.parseState('{"password":"keep this key"}').password, "keep this key")
+})
+
+test("SSID validation rejects line separators and malformed UTF-16 without throwing", () => {
+  const state = { ...Model.defaults(), password: "test-key" }
+  for (const ssid of ["a\nb", "a\rb", "a\x00b", "a\x85b", "a\u2028b", "a\u2029b", "\ud800"])
+    assert.deepEqual(Model.validate(strings, { ...state, ssid }), [en["validation.name"]])
+  assert.deepEqual(Model.validate(strings, { ...state, ssid: "📡".repeat(8) }), [])
 })
