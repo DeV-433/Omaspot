@@ -153,7 +153,9 @@ keep serving the cached panel component.
 ## Status checks
 
 Omaspot checks once at startup, when the panel opens and after hotspot actions.
-It keeps monitoring an active hotspot for clients and idle shutdown. When the
+While the panel is closed, an active hotspot checks station membership for
+the bar count and idle shutdown. Opening the panel also looks up client
+addresses and hostnames. When the
 panel is closed and the hotspot is off, polling stops. Changes to Wi-Fi device state or mode trigger a fresh check through
 Quickshell's NetworkManager integration, including when the panel is closed.
 

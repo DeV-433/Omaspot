@@ -311,6 +311,7 @@ Panel {
     if (!hotspotActive) return
     clientsTimer.restart()
     if (!clientsProc.running) {
+      clientsProc.brief = !opened
       clientsProc.scanStarted = Date.now()
       clientsProc.running = true
     }
@@ -762,7 +763,7 @@ Panel {
 
   Process {
     id: dnsmasqCheckProc
-    command: [root.backendPath, "doctor"]
+    command: [root.backendPath, "doctor", "--dnsmasq"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyDnsmasqCheck(text) }
   }
 
@@ -857,7 +858,10 @@ Panel {
   Process {
     id: clientsProc
     property real scanStarted: 0
-    command: [root.backendPath, "clients", "--snapshot"]
+    property bool brief: false
+    command: [root.backendPath, "clients", brief ? "--brief" : "--snapshot"]
+    // Opening during a brief scan must not leave placeholder names for 5s.
+    onExited: if (brief && root.opened) Qt.callLater(root.refreshClients)
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyClients(text) }
   }
 

@@ -37,6 +37,28 @@ row=$'aa:bb:cc:dd:ee:ff\t*\t*\tconnected'
 [[ $(SCAN=joined backend/omaspotctl clients --snapshot) == $'stations=1\n'"$row" ]]
 [[ $(SCAN=joined backend/omaspotctl clients) == "$row" ]]
 
+# Closed-panel scans preserve idle safety without querying names or addresses.
+cat > "$tmp/ip" <<'MOCK'
+#!/bin/bash
+echo ip >> "$HOME/calls"
+case "$1" in
+  neigh) echo '10.42.0.9 lladdr aa:bb:cc:dd:ee:ff REACHABLE' ;;
+  -4) echo '2: wlan0 inet 10.42.0.1/24 scope global wlan0' ;;
+esac
+MOCK
+cat > "$tmp/dig" <<'MOCK'
+#!/bin/bash
+echo dig >> "$HOME/calls"
+printf 'phone.\nsecond-answer.\n'
+MOCK
+chmod +x "$tmp/dig"
+[[ $(SCAN=joined backend/omaspotctl clients --brief) == $'stations=1\n'"$row" ]]
+[[ $(SCAN=empty backend/omaspotctl clients --brief) == stations=0 ]]
+if SCAN=failed backend/omaspotctl clients --brief > "$tmp/out"; then exit 1; fi
+[[ ! -s $tmp/out && $(cat "$tmp/calls") == info ]]
+[[ $(SCAN=joined backend/omaspotctl clients --snapshot) == $'stations=1\naa:bb:cc:dd:ee:ff\t10.42.0.9\tphone\tconnected' ]]
+[[ $(cat "$tmp/calls") == $'info\nip\nip\ndig' ]]
+
 # Service failures must not look like a clean stop or a missing adapter.
 printf '#!/bin/bash\nexit 8\n' > "$tmp/nmcli"
 [[ $(backend/omaspotctl status || true) == unknown ]]
