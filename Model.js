@@ -141,46 +141,32 @@ function parseInterfaces(raw) {
 }
 
 function parseAsciiQr(raw) {
-  // qrencode's ASCII renderer uses two characters per QR module and retains
-  // the quiet zone. Do not trim lines: leading/trailing spaces are data.
+  // qrencode ASCII uses two characters per module, including the quiet zone.
+  // Store flat x, y, width triples for the canvas without intermediate bitmaps.
   var lines = String(raw || "").replace(/\r/g, "").split("\n")
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
-  if (lines.length === 0) return { rows: [], runs: [], size: 0 }
-
-  var maxWidth = 0
-  for (var i = 0; i < lines.length; i++) maxWidth = Math.max(maxWidth, lines[i].length)
-  if (maxWidth < 21 || maxWidth % 2 !== 0 || lines.length !== maxWidth / 2)
-    return { rows: [], runs: [], size: 0 }
-
-  var rows = []
-  for (var r = 0; r < lines.length; r++) {
-    var line = lines[r]
-    while (line.length < maxWidth) line += " "
-    var row = ""
-    for (var c = 0; c < maxWidth; c += 2)
-      row += (line.charAt(c) === "#" || line.charAt(c + 1) === "#") ? "1" : "0"
-    rows.push(row)
-  }
-  return { rows: rows, runs: qrRuns(rows), size: rows.length }
-}
-
-// Each row's horizontal runs of dark modules as { x, y, w } in modules, so the
-// panel draws one rectangle per run instead of one per module (a 37-module
-// code is 1369 modules but only a few hundred runs). Runs never cross a module
-// edge, so the drawn code is identical.
-function qrRuns(rows) {
+  if (lines[lines.length - 1] === "") lines.pop()
+  var size = lines.length
+  var invalid = { runs: [], size: 0 }
+  if (size < 21 || size > 181) return invalid
   var runs = []
-  for (var y = 0; y < rows.length; y++) {
-    var row = rows[y]
-    var x = 0
-    while (x < row.length) {
-      if (row.charAt(x) !== "1") { x++; continue }
-      var start = x
-      while (x < row.length && row.charAt(x) === "1") x++
-      runs.push({ x: start, y: y, w: x - start })
+  for (var y = 0; y < size; y++) {
+    var line = lines[y]
+    if (line.length !== size * 2) return invalid
+    var start = -1
+    for (var x = 0; x < size; x++) {
+      var module = line.charCodeAt(x * 2)
+      if ((module !== 35 && module !== 32) || module !== line.charCodeAt(x * 2 + 1))
+        return invalid
+      if (module === 35) {
+        if (start < 0) start = x
+      } else if (start >= 0) {
+        runs.push(start, y, x - start)
+        start = -1
+      }
     }
+    if (start >= 0) runs.push(start, y, size - start)
   }
-  return runs
+  return runs.length ? { runs: runs, size: size } : invalid
 }
 
 // Require a complete station scan before allowing automatic shutdown.
@@ -307,7 +293,6 @@ if (typeof module !== "undefined") {
     displayText: displayText,
     dnsmasqMissing: dnsmasqMissing,
     parseAsciiQr: parseAsciiQr,
-    qrRuns: qrRuns,
     validChannelForBand: validChannelForBand,
     validate: validate,
     utf8Length: utf8Length,

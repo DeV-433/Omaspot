@@ -102,19 +102,21 @@ test("parseAsciiQr turns qrencode output into runs", () => {
   lines[2] = "####" + blank.slice(4)
   const qr = Model.parseAsciiQr(lines.join("\n"))
   assert.equal(qr.size, 21)
-  assert.deepEqual(qr.runs, [
-    { x: 0, y: 0, w: 1 },
-    { x: 0, y: 2, w: 2 }
-  ])
-  assert.deepEqual(Model.parseAsciiQr("too short"), { rows: [], runs: [], size: 0 })
+  assert.deepEqual(qr.runs, [0, 0, 1, 0, 2, 2])
+  lines[20] = blank.slice(4) + "####"
+  assert.deepEqual(Model.parseAsciiQr(lines.join("\r\n") + "\r\n").runs.slice(-3), [19, 20, 2])
 })
 
-test("qrRuns merges each row's dark modules", () => {
-  assert.deepEqual(Model.qrRuns(["1001", "1110"]), [
-    { x: 0, y: 0, w: 1 },
-    { x: 3, y: 0, w: 1 },
-    { x: 0, y: 1, w: 3 }
-  ])
+test("blank, truncated and malformed QR output cannot start a repaint loop", () => {
+  const blank = " ".repeat(42)
+  const rows = Array(21).fill(blank)
+  const invalid = { runs: [], size: 0 }
+  assert.deepEqual(Model.parseAsciiQr(rows.join("\n")), invalid)
+  for (const first of ["##", "# " + blank.slice(2), "XX" + blank.slice(2), blank + "##"]) {
+    rows[0] = first
+    assert.deepEqual(Model.parseAsciiQr(rows.join("\n")), invalid)
+  }
+  assert.deepEqual(Model.parseAsciiQr("too short"), invalid)
 })
 
 test("validChannelForBand knows both bands and rejects crossovers", () => {
