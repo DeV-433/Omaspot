@@ -27,6 +27,8 @@ case "${0##*/} $*" in
   "nmcli -g WIFI-PROPERTIES.AP device show "*) echo yes ;;
   "nmcli -g GENERAL.TYPE device show wlan"*) echo wifi ;;
   "nmcli -g GENERAL.TYPE device show eth0") echo ethernet ;;
+  "nmcli -g GENERAL.CON-PATH device show "*)
+    echo "${activation:-/org/freedesktop/NetworkManager/ActiveConnection/42}" ;;
   "nmcli -t -f DEVICE,TYPE,STATE,CON-UUID device status")
     echo "eth0:ethernet:connected:$other"
     if [[ -f $HOME/active ]]; then echo "wlan1:wifi:connected:$uuid"; fi ;;
@@ -44,15 +46,18 @@ case "${0##*/} $*" in
   "python3 "*"nm-add-profile.py Omaspot hotspot")
     cat >"$HOME/profile"
     echo "$uuid" ;;
+  "systemd-run "*)
+    if [[ ${deny:-} ]]; then echo "Interactive authentication required" >&2; exit 1; fi
+    printf '%s\n' "$@" >"$HOME/unit" ;;
   "pkexec "*)
     if [[ ${deny_cleanup:-} && $* == *" -D "* ]]; then exit 126; fi
-    if [[ ${deny:-} && $* == *"-I INPUT"* && $* == *"--dport 53"* ]]; then exit 126; fi ;;
+    ;;
   "systemctl "*) echo running ;;
   *) exit 1 ;;
 esac
 MOCK
 chmod +x "$tmp/mock"
-for cmd in nmcli ip iw python3 pkexec dnsmasq ufw iptables omarchy-shell journalctl rfkill pacman systemctl busctl; do
+for cmd in nmcli ip iw python3 pkexec systemd-run dnsmasq ufw iptables omarchy-shell journalctl rfkill pacman systemctl busctl; do
   ln -s mock "$tmp/$cmd"
 done
 start() { "$ctl" start auto auto 2.4 auto 0 <<< $'Demo\ntest-pass'; }
@@ -87,12 +92,18 @@ echo 'wlan1 eth0' >"$run/firewall-rules"
 start
 [[ $(sed -n '3,6p' "$tmp/profile") == $'wlan1\nbg\n0\nAUTO' ]]
 [[ $(cat "$run/profile-uuid") == "$uuid" ]]
-[[ $(grep -c 'pkexec .* -I ' "$tmp/calls") == 5 ]]
+[[ $(grep -c '^systemd-run ' "$tmp/calls") == 1 ]]
+[[ $(grep -c '^--property=ExecStartPost=!/usr/bin/iptables -w 5 -I ' "$tmp/unit") == 5 ]]
+[[ $(grep -c '^--property=ExecStopPost=-!/usr/bin/iptables -w 5 -D ' "$tmp/unit") == 5 ]]
+grep -qx 'DynamicUser=yes' "$tmp/unit"
+grep -qx 'CapabilityBoundingSet=CAP_NET_ADMIN' "$tmp/unit"
+grep -qx 'NoNewPrivileges=yes' "$tmp/unit"
+grep -qx -- "--unit=omaspot-$uuid.service" "$tmp/unit"
 if grep -Eq 'device disconnect|connection delete|test-pass' "$tmp/calls"; then exit 1; fi
 [[ $("$ctl" status) == active* ]]
 "$ctl" stop auto
 [[ ! -e $run/runtime-firewall && ! -e $tmp/active ]]
-[[ $(grep -c 'pkexec .* -D ' "$tmp/calls") == 5 ]]
+if grep -q '^pkexec ' "$tmp/calls"; then exit 1; fi
 # With only the connected station available, preserve 2.4 GHz and disconnect
 # only after the helper succeeds. Replace only our exact UUID.
 single=1 start
@@ -102,15 +113,22 @@ grep -q 'device disconnect wlan0' "$tmp/calls"
 rm "$tmp/active"
 [[ $("$ctl" status) == inactive* ]]
 [[ ! -e $run/runtime-firewall ]]
-# Interrupted authorization rolls back precisely the successful insertions.
+# Reject malformed D-Bus paths before requesting authorization.
+: >"$tmp/calls"
+if activation='/bad path' start >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
+if grep -q '^systemd-run ' "$tmp/calls"; then exit 1; fi
+[[ ! -e $tmp/active ]]
+# A denied unit request must shut down the newly created AP.
 : >"$tmp/calls"
 if deny=1 start >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
 grep -q 'authorization was declined' "$tmp/err"
 [[ ! -e $tmp/active && ! -e $run/runtime-firewall ]]
-[[ $(grep -c 'pkexec .* -D ' "$tmp/calls") == 2 ]]
+[[ $(grep -c '^systemd-run ' "$tmp/calls") == 1 ]]
 if grep -Eq "connection (delete|down) (id|uuid $other)|test-pass" "$tmp/calls" "$tmp/report"; then exit 1; fi
-# Denied removal retains a retry record even after the radio is down.
+# Preserve the legacy retry path for interrupted pre-upgrade cleanup.
 start
+read -r boot </proc/sys/kernel/random/boot_id
+echo "$boot wlan1 eth0 10.42.0.1/24 $uuid 1" >"$run/runtime-firewall"
 if deny_cleanup=1 "$ctl" stop auto 2>"$tmp/err"; then exit 1; fi
 [[ -s $run/runtime-firewall && ! -e $tmp/active ]]
 "$ctl" stop auto

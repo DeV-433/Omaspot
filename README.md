@@ -34,7 +34,7 @@ yay -S --needed dnsmasq python-gobject iw iproute2
 ```
 
 Run `backend/omaspotctl doctor` to check dependencies, including the Python
-bindings and, on machines with UFW, `pkexec` and `iptables`.
+bindings and, on machines with UFW, `systemd-run` and `iptables`.
 
 ## Install
 
@@ -78,12 +78,16 @@ station connection before activation. Auto channel respects the chosen band.
 
 ### Firewall (UFW)
 
-When UFW is installed, Omaspot requests authorization through polkit to
-install temporary IPv4 rules for DHCP, DNS and forwarding to the selected
-upstream. Each rule carries the hotspot UUID. Stopping the hotspot or
-detecting an unexpected stop removes those rules and may prompt again.
-If cleanup is interrupted, the next start retries it. Temporary rules
-do not survive reboot.
+This branch prototypes a transient systemd service. See the
+[firewall test report](FIREWALL-PROTOTYPE.md) for the trade-offs and rollback.
+
+On machines with UFW, Omaspot requests authorization to start one system
+service per hotspot activation. It inserts temporary IPv4 rules for DHCP,
+DNS and forwarding to the selected upstream. An unprivileged watcher listens
+for the activation to disappear. The system manager removes the rules on
+service exit, independently of the desktop. There is no permanent unit or
+Polkit exception. Interrupted cleanup records from the previous version
+still use its `pkexec` recovery path.
 
 Earlier releases added persistent, untagged UFW rules. Omaspot leaves these
 alone because their ownership cannot be verified. Review them with
@@ -143,7 +147,7 @@ node --test tests/model.test.js
 bash tests/backend.test.sh
 bash tests/lifecycle.test.sh
 python3 tests/profile.test.py   # offline, requires libnm and PyGObject
-bash tests/firewall.test.sh     # optional, uses sudo -n and a new network namespace
+bash tests/firewall.test.sh     # systemd, dbus-daemon, PyGObject, sudo -n and network namespaces
 bash tests/polling.sh           # Omarchy session, isolated Quickshell and simulated AP
 ```
 
