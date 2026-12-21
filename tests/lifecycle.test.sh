@@ -5,7 +5,16 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp" PATH="$tmp:$PATH"
-ctl=backend/omaspotctl
+cp -r backend "$tmp/"
+ctl="$tmp/backend/omaspotctl"
+# The mock installation is user-owned. Simulate the ownership check only
+# for this file without touching real system locations.
+cat >"$tmp/stat" <<'MOCK'
+#!/bin/bash
+if [[ $* == "-c %u:%a $HOME/dispatcher" ]]; then echo 0:755; else exec /usr/bin/stat "$@"; fi
+MOCK
+chmod +x "$tmp/stat"
+sed -i 's|^DISPATCHER=.*|DISPATCHER="$HOME/dispatcher"|;s|^DISPATCH_STATE=.*|DISPATCH_STATE="$HOME"|' "$ctl"
 run="$HOME/.local/state/omarchy/settings/omaspot"
 first=$("$ctl" generate-key)
 second=$("$ctl" generate-key)
@@ -27,12 +36,14 @@ case "${0##*/} $*" in
   "nmcli -g WIFI-PROPERTIES.AP device show "*) echo yes ;;
   "nmcli -g GENERAL.TYPE device show wlan"*) echo wifi ;;
   "nmcli -g GENERAL.TYPE device show eth0") echo ethernet ;;
+  "nmcli -g GENERAL.CON-PATH device show "*) echo /org/freedesktop/NetworkManager/ActiveConnection/42 ;;
   "nmcli -t -f DEVICE,TYPE,STATE,CON-UUID device status")
     echo "eth0:ethernet:connected:$other"
     if [[ -f $HOME/active ]]; then echo "wlan1:wifi:connected:$uuid"; fi ;;
   "nmcli -t -f UUID connection show") printf '%s\n' "$other" "$uuid" ;;
-  "nmcli -w 30 connection up uuid $uuid ifname "*) touch "$HOME/active" ;;
-  "nmcli -w 20 connection down uuid $uuid") rm -f "$HOME/active" ;;
+  "nmcli -w 30 connection up uuid $uuid ifname "*) touch "$HOME/active"
+    echo "$uuid /org/freedesktop/NetworkManager/ActiveConnection/${path_id:-42}" >"$HOME/ready" ;;
+  "nmcli -w 20 connection down uuid $uuid") rm -f "$HOME/active" "$HOME/ready" ;;
   "nmcli device disconnect wlan0"|"nmcli connection delete uuid $uuid") ;;
   "ip -o route get "*) echo "1.1.1.1 dev ${route:-eth0} src 10.0.0.1" ;;
   "ip -4 -o addr show "*) echo '2: wlan1 inet 10.42.0.1/24 scope global wlan1' ;;
@@ -43,16 +54,22 @@ case "${0##*/} $*" in
   "python3 -c "*) [[ ! ${missing:-} ]] ;;
   "python3 "*"nm-add-profile.py Omaspot hotspot")
     cat >"$HOME/profile"
-    echo "$uuid" ;;
+    echo "$OMASPOT_UUID" ;;
   "pkexec "*)
     if [[ ${deny_cleanup:-} && $* == *" -D "* ]]; then exit 126; fi
-    if [[ ${deny:-} && $* == *"-I INPUT"* && $* == *"--dport 53"* ]]; then exit 126; fi ;;
+    if [[ ${deny:-} ]]; then exit 126; fi
+    if [[ $7 == install ]]; then
+      approval="APPROVAL = ($UID, '$8', '$9', '${10}')"
+      echo "${11/APPROVAL = None/$approval}" >"$HOME/dispatcher"
+      chmod 755 "$HOME/dispatcher"
+    elif [[ $7 == remove ]]; then rm -f "$HOME/dispatcher"; fi ;;
+  "sleep "*) exit 0 ;;
   "systemctl "*) echo running ;;
   *) exit 1 ;;
 esac
 MOCK
 chmod +x "$tmp/mock"
-for cmd in nmcli ip iw python3 pkexec dnsmasq ufw iptables omarchy-shell journalctl rfkill pacman systemctl busctl; do
+for cmd in nmcli ip iw python3 pkexec dnsmasq ufw iptables omarchy-shell journalctl rfkill pacman systemctl busctl sleep; do
   ln -s mock "$tmp/$cmd"
 done
 start() { "$ctl" start auto auto 2.4 auto 0 <<< $'Demo\ntest-pass'; }
@@ -82,39 +99,62 @@ echo 'invalid' >"$run/profile-uuid"
 [[ $("$ctl" status) == inactive* ]]
 "$ctl" stop auto
 if grep -q 'connection down' "$tmp/calls"; then exit 1; fi
-# A legacy marker must never skip fresh rule installation.
-echo 'wlan1 eth0' >"$run/firewall-rules"
-start
+# No privilege request before the in-panel setup confirmation.
+approve() { "$ctl" start-approved auto auto 2.4 auto 0 "$1" <<< $'Demo\ntest-pass'; }
+rc=0
+start >"$tmp/pair" || rc=$?
+[[ $rc == 42 && $(cat "$tmp/pair") == wlan1/eth0 ]]
+if grep -Eq 'device disconnect|connection delete|^pkexec ' "$tmp/calls"; then exit 1; fi
+if deny=1 approve wlan1/eth0 2>"$tmp/err"; then exit 1; fi
+grep -q 'cancelled' "$tmp/err"
+[[ ! -e $tmp/active && ! -e $tmp/dispatcher ]]
+uuid=$(cat "$run/profile-uuid")
+[[ $uuid =~ ^[0-9a-f-]{36}$ ]]
+: >"$tmp/calls"
+approve wlan1/eth0
 [[ $(sed -n '3,6p' "$tmp/profile") == $'wlan1\nbg\n0\nAUTO' ]]
-[[ $(cat "$run/profile-uuid") == "$uuid" ]]
-[[ $(grep -c 'pkexec .* -I ' "$tmp/calls") == 5 ]]
-if grep -Eq 'device disconnect|connection delete|test-pass' "$tmp/calls"; then exit 1; fi
 [[ $("$ctl" status) == active* ]]
+if "$ctl" remove-dispatcher 2>"$tmp/err"; then exit 1; fi
 "$ctl" stop auto
-[[ ! -e $run/runtime-firewall && ! -e $tmp/active ]]
-[[ $(grep -c 'pkexec .* -D ' "$tmp/calls") == 5 ]]
-# With only the connected station available, preserve 2.4 GHz and disconnect
-# only after the helper succeeds. Replace only our exact UUID.
-single=1 start
+# Reuse the same approval across restarts and credential/band changes.
+for i in {1..5}; do
+  "$ctl" start auto auto 5 manual 36 <<< $'Different\nnew password'
+  "$ctl" stop auto
+done
+[[ $(cat "$run/profile-uuid") == "$uuid" ]]
+[[ $(grep -c '^pkexec ' "$tmp/calls") == 1 ]]
+if grep -Eq "connection (delete|down) (id|uuid $other)|test-pass|new password" "$tmp/calls"; then exit 1; fi
+# Reject a stale approval when the preferred radio changes.
+rc=0
+single=1 approve wlan1/eth0 >"$tmp/pair" || rc=$?
+[[ $rc == 42 && $(cat "$tmp/pair") == wlan0/eth0 ]]
+single=1 approve wlan0/eth0
 [[ $(sed -n '3,4p' "$tmp/profile") == $'wlan0\nbg' ]]
 grep -q "connection delete uuid $uuid" "$tmp/calls"
 grep -q 'device disconnect wlan0' "$tmp/calls"
-rm "$tmp/active"
+rm "$tmp/active" "$tmp/ready"
 [[ $("$ctl" status) == inactive* ]]
-[[ ! -e $run/runtime-firewall ]]
-# Interrupted authorization rolls back precisely the successful insertions.
-: >"$tmp/calls"
-if deny=1 start >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
-grep -q 'authorization was declined' "$tmp/err"
-[[ ! -e $tmp/active && ! -e $run/runtime-firewall ]]
-[[ $(grep -c 'pkexec .* -D ' "$tmp/calls") == 2 ]]
-if grep -Eq "connection (delete|down) (id|uuid $other)|test-pass" "$tmp/calls" "$tmp/report"; then exit 1; fi
-# Denied removal retains a retry record even after the radio is down.
-start
+[[ $(grep -c '^pkexec ' "$tmp/calls") == 2 ]]
+# Changed helper contents require approval too. An old ready record is
+# never proof that the latest activation installed its rules.
+echo '# changed' >>"$tmp/dispatcher"
+rc=0
+single=1 start >/dev/null || rc=$?
+[[ $rc == 42 ]]
+if path_id=41 approve wlan1/eth0 >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
+[[ ! -e $tmp/active && ! -e $tmp/ready ]]
+grep -q 'did not confirm' "$tmp/report"
+"$ctl" remove-dispatcher
+[[ ! -e $tmp/dispatcher ]]
+approve wlan1/eth0
+# Recovery for an interrupted previous-version cleanup.
+read -r boot </proc/sys/kernel/random/boot_id
+echo "$boot wlan1 eth0 10.42.0.1/24 $uuid 1" >"$run/runtime-firewall"
 if deny_cleanup=1 "$ctl" stop auto 2>"$tmp/err"; then exit 1; fi
 [[ -s $run/runtime-firewall && ! -e $tmp/active ]]
 "$ctl" stop auto
 [[ ! -e $run/runtime-firewall ]]
+"$ctl" remove-dispatcher
 # Detect missing iw regardless of software installed on the test host.
 mkdir "$tmp/limited"
 ln -s /bin/bash "$tmp/limited/bash"

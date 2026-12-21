@@ -1,5 +1,7 @@
 """Build a real libnm profile offline, substituting only the D-Bus client."""
 import io
+import os
+import pwd
 import runpy
 import sys
 from contextlib import redirect_stdout
@@ -35,15 +37,18 @@ class Client:
         return self.connection
 
 
+pinned = "11111111-1111-4111-8111-111111111111"
 for band, channel, width in [("bg", 0, "AUTO"), ("a", 36, "80MHZ")]:
     ssid = "Tést📡"
     data = f"{ssid}\nexample123\nwlan0\n{band}\n{channel}\n{width}\n"
     output = io.StringIO()
-    with patch.object(NM, "Client", Client), patch.object(sys, "stdin", io.StringIO(data)), \
+    with patch.dict(os.environ, OMASPOT_UUID=pinned), patch.object(NM, "Client", Client), patch.object(sys, "stdin", io.StringIO(data)), \
             patch.object(sys, "argv", ["helper", "Omaspot hotspot"]), redirect_stdout(output):
         assert helper["main"]() == 0
     profile = Client.profile
-    assert output.getvalue().strip() == profile.get_uuid()
+    assert output.getvalue().strip() == profile.get_uuid() == pinned
+    assert profile.get_setting_connection().get_property("permissions") == [
+        "user:" + pwd.getpwuid(os.getuid()).pw_name + ":"]
     assert profile.get_setting_connection().get_num_permissions() == 1
     assert not profile.get_setting_connection().get_autoconnect()
     radio = profile.get_setting_wireless()

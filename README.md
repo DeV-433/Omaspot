@@ -38,11 +38,18 @@ bindings and, on machines with UFW, `pkexec` and `iptables`.
 
 ## Install
 
+This branch is an experimental dispatcher integration. See the
+[prototype report](DISPATCHER-REPORT.md) for test coverage and rollback.
+The standard installation command below installs the default branch.
+
 ```sh
 omarchy plugin add https://github.com/DeV-433/Omaspot.git --enable --yes
 ```
 
-To remove:
+Before removing the plugin or switching branches, stop sharing and select
+**Remove firewall integration** in the panel. Approve removal, then run
+the plugin removal command. Removing the plugin alone leaves the privileged
+helper installed.
 
 ```sh
 omarchy plugin remove io.github.devanshu.omaspot
@@ -78,12 +85,18 @@ station connection before activation. Auto channel respects the chosen band.
 
 ### Firewall (UFW)
 
-When UFW is installed, Omaspot requests authorization through polkit to
-install temporary IPv4 rules for DHCP, DNS and forwarding to the selected
-upstream. Each rule carries the hotspot UUID. Stopping the hotspot or
-detecting an unexpected stop removes those rules and may prompt again.
-If cleanup is interrupted, the next start retries it. Temporary rules
-do not survive reboot.
+On first start with UFW installed, review the Wi-Fi and Ethernet interfaces
+shown in the panel. **Install and start** requests administrator approval
+for a root-owned NetworkManager hook in
+`/etc/NetworkManager/dispatcher.d/90-omaspot-<uid>`. Review the code before
+approving. It runs on network events, adding temporary IPv4 rules for DHCP,
+DNS and forwarding while the approved hotspot is active.
+
+Normal starts and stops reuse the approval, including changes to the name,
+key, channel or band. A changed interface pair, profile UUID or helper
+requires setup again. This prototype expects NetworkManager's automatic
+10.42.x.0/24 subnet. If NetworkManager disappears without a down event,
+rules may remain until a later event on the same adapter, removal or reboot.
 
 Earlier releases added persistent, untagged UFW rules. Omaspot leaves these
 alone because their ownership cannot be verified. Review them with
@@ -143,7 +156,7 @@ node --test tests/model.test.js
 bash tests/backend.test.sh
 bash tests/lifecycle.test.sh
 python3 tests/profile.test.py   # offline, requires libnm and PyGObject
-bash tests/firewall.test.sh     # optional, uses sudo -n and a new network namespace
+bash tests/firewall.test.sh     # isolated namespaces, requires sudo -n, dbus-daemon and nm-dispatcher
 bash tests/polling.sh           # Omarchy session, isolated Quickshell and simulated AP
 ```
 

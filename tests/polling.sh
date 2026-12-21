@@ -16,9 +16,25 @@ cat >"$tmp/backend/omaspotctl" <<'MOCK'
 cd "$(dirname "$0")/.."
 case "$1" in
   generate-key) echo abcdefghijklmnopqrst ;;
+  start)
+    read -r ssid
+    read -r password
+    echo wlan0/eth0
+    exit 42 ;;
+  start-approved)
+    read -r ssid
+    read -r password
+    [[ $7 == wlan0/eth0 ]] || exit 1
+    echo installed >>approvals
+    touch installed active ;;
+  doctor) if [[ -f installed ]]; then printf 'dispatcher\tinstalled\n'; fi ;;
+  stop) touch setup; rm -f active ;;
+  remove-dispatcher)
+    echo removed >>approvals
+    rm -f installed ;;
   status)
     if [[ -n ${OMASPOT_CLIENT_CACHE:-} ]]; then sleep 0.03; fi
-    echo "$2 ${OMASPOT_CLIENT_CACHE:+cached}" >>polls
+    if [[ ! -e setup ]]; then echo "$2 ${OMASPOT_CLIENT_CACHE:+cached}" >>polls; fi
     if [[ ! -f active ]]; then echo inactive; exit; fi
     printf 'active\twlan0\t0\t\t\t6\t2437\nstations=1\n'
     if [[ $2 == --brief ]]; then
@@ -67,6 +83,29 @@ ShellRoot {
         step++
       } else if (step === 3) {
         console.log("CACHE_READY")
+        p.stopHotspot()
+        step++
+        verify.interval = 100
+      } else if (step === 4 && p.status === "inactive") {
+        p.close()
+        p.quickStart()
+        step++
+      } else if (step === 5 && p.opened && p.approvalPair === "wlan0/eth0") {
+        p.dismissApproval()
+        p.toggleHotspot()
+        step++
+      } else if (step === 6 && p.confirming) {
+        p.acceptApproval()
+        step++
+      } else if (step === 7 && p.hotspotActive && p.integrationInstalled) {
+        p.stopHotspot()
+        step++
+      } else if (step === 8 && p.status === "inactive") {
+        p.confirmRemoval = true
+        p.acceptApproval()
+        step++
+      } else if (step === 9 && !p.integrationInstalled) {
+        console.log("APPROVAL_FLOW_OK")
         Qt.quit()
       }
     }
@@ -90,3 +129,5 @@ wait "$runner" || { tail -30 "$tmp/log"; exit 1; }
 grep CACHE_READY "$tmp/log"
 [[ $(grep -c '^--brief' "$tmp/polls") == 2 ]]
 [[ $(grep -c '^--snapshot cached' "$tmp/polls") == 2 ]]
+grep APPROVAL_FLOW_OK "$tmp/log"
+[[ $(cat "$tmp/approvals") == $'installed\nremoved' ]]
