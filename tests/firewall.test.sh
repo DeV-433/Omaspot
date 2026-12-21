@@ -11,8 +11,26 @@ fi
 for dir in /run /etc/NetworkManager/dispatcher.d /usr/lib/NetworkManager/dispatcher.d; do
   mount -t tmpfs -o mode=0755 tmpfs "$dir"
 done
-export HOME=/run/test PKEXEC_UID=65534
+export HOME=/run/test PKEXEC_UID=65534 OMARCHY_PATH=/usr/share/omarchy
 mkdir /run/dbus "$HOME"
+# Give the isolated test account a real plugin tree without accessing
+# any user's home. All these mounts disappear with the test namespace.
+awk -F: 'BEGIN{OFS=":"} $3==65534 {$6="/run/test"} {print}' /etc/passwd > /run/passwd
+mount --bind /run/passwd /etc/passwd
+[[ $(getent passwd 65534 | cut -d: -f6) == "$HOME" ]]
+plugins="$HOME/.config/omarchy/plugins"
+id=io.github.devanshu.omaspot
+plugin="$plugins/$id"
+mkdir -p "$plugin/.git" "$HOME/bin"
+cat >"$HOME/bin/omarchy-shell" <<'MOCK'
+#!/bin/bash
+case "$2" in
+  listPlugins) echo '[]' ;;
+  setPluginEnabled|rescanPlugins) echo ok ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$HOME/bin/omarchy-shell"
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
 dbus-daemon --session --address="$DBUS_SYSTEM_BUS_ADDRESS" --fork
 /usr/lib/nm-dispatcher --persist --debug >"$HOME/dispatcher.log" 2>&1 &
@@ -95,14 +113,24 @@ iptables -nvxL INPUT
 [[ $(iptables -nvxL INPUT | head -1) == *"DROP 1 packets"* ]]
 [[ $(iptables -nvxL INPUT | awk '/omaspot-/ {n+=$1} END {print n}') == 3 ]]
 # Queue replay and stale down must preserve one active set.
+before=$(stat -c '%i %y' "$state/address")
 event up
+event reapply
+[[ $(stat -c '%i %y' "$state/address") == "$before" ]]
+iptables -D INPUT -i wlan0 -p tcp --dport 53 -s 10.42.0.0/24 -d 10.42.0.1 -m comment --comment "omaspot-$PROFILE_UUID" -j ACCEPT
 event reapply
 event down
 [[ $(iptables -S | grep -c "omaspot-$PROFILE_UUID") == 5 ]]
 rm /run/link
 event down
 [[ $(iptables -S) == "$baseline" && ! -e $state/ready && ! -e $state/address ]]
-echo 'Normal, duplicate, stale and reapply events passed'
+touch /run/link
+event up
+iptables -D INPUT -i wlan0 -p tcp --dport 53 -s 10.42.0.0/24 -d 10.42.0.1 -m comment --comment "omaspot-$PROFILE_UUID" -j ACCEPT
+rm /run/link
+event down
+[[ $(iptables -S) == "$baseline" && ! -e $state/address ]]
+echo 'Normal, duplicate, stale, batch fallback and reapply events passed'
 # Measure the installed process, excluding the private D-Bus test sender.
 python3 - "$target" "$PROFILE_UUID" <<'PY'
 import os, statistics, subprocess, sys, time
@@ -159,6 +187,9 @@ faulty=${template/'def firewall(action, rule):'/'def firewall(action, rule):
             os.kill(os.getpid(), 9)
         if action == fault.read_text():
             return 2'}
+faulty=${faulty/'def delete_batch(entries):'/'def delete_batch(entries):
+    if Path("/run/fault").exists():
+        return False'}
 admin install wlan0 eth0 "$PROFILE_UUID" "$faulty"
 touch /run/link
 printf %s -I >/run/fault
@@ -184,6 +215,48 @@ rm /run/fault
 event down
 [[ $(iptables -S) == "$baseline" ]]
 echo 'Deletion failure and retry passed'
+
+# Exercise the real Omarchy lifecycle scripts with a stubbed shell IPC.
+# Disable leaves the plugin in place. Broken symlinks also count as present.
+PATH="$HOME/bin:$PATH" /usr/bin/omarchy-plugin-disable "$id"
+event up "$other" wlan1
+[[ -x $target && ! -e $state/missing ]]
+mv "$plugin" "$plugin.saved"
+ln -s /nonexistent "$plugin"
+event up "$other" wlan1
+[[ ! -e $state/missing ]]
+rm "$plugin"
+event up "$other" wlan1
+[[ -s $state/missing && -x $target ]]
+event up "$other" wlan1
+[[ -x $target ]]
+mv "$plugin.saved" "$plugin"
+event up "$other" wlan1
+[[ ! -e $state/missing && -x $target ]]
+mv "$plugins" "$plugins.offline"
+event up "$other" wlan1
+[[ ! -e $state/missing && -x $target ]]
+mv "$plugins.offline" "$plugins"
+echo 'Disable, temporary moves, missing parent and symlink safety passed'
+
+touch /run/link
+event up
+PATH="$HOME/bin:$PATH" /usr/bin/omarchy-plugin-remove "$id" --yes
+[[ ! -e $plugin ]]
+printf %s -D >/run/fault
+if event up "$other" wlan1 >"$HOME/rejected" 2>&1; then exit 1; fi
+[[ -s $state/address && -x $target ]]
+rm /run/fault
+event up "$other" wlan1
+[[ -s $state/missing && -x $target && $(iptables -S) == "$baseline" ]]
+# Age the root-owned observation instead of waiting a minute.
+echo -61 >"$state/missing"
+touch "$state/address.new" "$state/ready.new"
+event up "$other" wlan1
+[[ ! -e $target && ! -e $state && $(iptables -S) == "$baseline" ]]
+echo 'Automatic retirement after actual plugin removal passed'
+mkdir -p "$plugin"
+admin install wlan0 eth0 "$PROFILE_UUID" "$template"
 
 # Replace a previous approval, then remove all owned state.
 touch /run/link

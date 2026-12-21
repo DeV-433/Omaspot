@@ -42,7 +42,7 @@ case "${0##*/} $*" in
     if [[ -f $HOME/active ]]; then echo "wlan1:wifi:connected:$uuid"; fi ;;
   "nmcli -t -f UUID connection show") printf '%s\n' "$other" "$uuid" ;;
   "nmcli -w 30 connection up uuid $uuid ifname "*) touch "$HOME/active"
-    echo "$uuid /org/freedesktop/NetworkManager/ActiveConnection/${path_id:-42}" >"$HOME/ready" ;;
+    if [[ ! ${skip_ready:-} ]]; then echo "$uuid /org/freedesktop/NetworkManager/ActiveConnection/${path_id:-42}" >"$HOME/ready"; fi ;;
   "nmcli -w 20 connection down uuid $uuid") rm -f "$HOME/active" "$HOME/ready" ;;
   "nmcli device disconnect wlan0"|"nmcli connection delete uuid $uuid") ;;
   "ip -o route get "*) echo "1.1.1.1 dev ${route:-eth0} src 10.0.0.1" ;;
@@ -144,6 +144,10 @@ single=1 start >/dev/null || rc=$?
 if path_id=41 approve wlan1/eth0 >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
 [[ ! -e $tmp/active && ! -e $tmp/ready ]]
 grep -q 'did not confirm' "$tmp/report"
+echo "$uuid /org/freedesktop/NetworkManager/ActiveConnection/42" >"$tmp/ready"
+if skip_ready=1 start >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
+grep -q 'did not confirm' "$tmp/report"
+[[ ! -e $tmp/active ]]
 "$ctl" remove-dispatcher
 [[ ! -e $tmp/dispatcher ]]
 approve wlan1/eth0

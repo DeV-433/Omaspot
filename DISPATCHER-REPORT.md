@@ -20,8 +20,29 @@ mode, user permissions, shared IPv4 configuration, Ethernet uplink, route and
 subnet. It records the rollback address in root-owned runtime state before
 adding five UUID-tagged rules. Startup waits up to eight seconds for the
 dispatcher to confirm the matching NetworkManager activation path and UUID.
+A previous acknowledgment cannot confirm a reused activation path.
 An unconfirmed activation is taken down. Cleanup retains its retry record if
 a deletion fails.
+
+## Automatic removal
+
+Omarchy leaves the plugin directory in place on disable. On uninstall it
+deletes, moves or unlinks the entry. The dispatcher checks for that entry
+under the approved user's `~/.config/omarchy/plugins` on network events.
+It reads no plugin code or settings from the home directory.
+
+The first observed absence triggers rule cleanup. After successful cleanup
+the helper records a monotonic timestamp in /run. On a subsequent event at
+least 60 seconds later, it rechecks absence and removes its runtime state
+and its own root-owned script under the installer lock. A failed cleanup
+retains the script and retry record. No extra authorization is requested.
+
+- No event means no check. Reboot resets the grace period. An observed
+  return cancels retirement. Moving the plugin can interrupt sharing and
+  leaving it moved across both checks looks like an uninstall.
+- A dangling plugin symlink counts as present. An inaccessible or symlinked
+  parent prevents automatic removal. Use explicit removal for nonstandard
+  installations or branch changes.
 
 ## Verification
 
@@ -46,6 +67,9 @@ for positive tests. The unmodified hook rejected an absent AP.
 | Fifth insertion failed | Prior insertions rolled back |
 | Forced kill after four insertions | Four rules remained until the next down event, then all cleared |
 | Failed deletion | Retry record retained, uninstall blocked until successful recovery |
+| Real Omarchy disable and remove commands with simulated shell IPC | Disable preserved the helper, removal triggered delayed cleanup |
+| Temporary move, unavailable parent and dangling symlink | No premature retirement |
+| Missing rule during batch deletion | Individual cleanup restored baseline |
 | Replacement, repeated removal, symlink and unrelated-file protection | Passed |
 
 The isolated Quickshell test covered quick start, cancellation, approval,
@@ -59,8 +83,11 @@ after testing. Existing untagged UFW entries were preserved.
 
 There is no persistent Omaspot firewall process. NetworkManager starts a
 short-lived Python process even for unrelated events. Across three runs of
-five samples each, median execution times ranged from 11–23 ms for unrelated
-events, 34–38 ms for activation and 85–91 ms for teardown. These numbers
+five samples each, median execution times ranged from 12.4–13.1 ms for unrelated
+events, 34–36 ms for activation and 34.4–38.4 ms for teardown. The earlier
+prototype measured 85–91 ms for teardown. The dispatcher now deletes all
+five tagged rules with one no-flush iptables-restore invocation and falls
+back to individual deletions on failure. These numbers
 exclude D-Bus delivery and substitute simulated radio data for live libnm
 queries. They are not end-to-end hotspot timings.
 
@@ -91,9 +118,9 @@ on the host.
 To try the prototype, switch to `prototype/dispatcher-firewall`. If you
 install the integration, stop the hotspot and choose **Remove firewall
 integration** before switching back to `main`. The equivalent command on
-this branch is `backend/omaspotctl remove-dispatcher`. A branch switch or
-plugin deletion alone cannot remove a root-owned file. If already removed,
-restore this branch to run the removal command.
+this branch is `backend/omaspotctl remove-dispatcher`. Switching branches leaves the
+plugin directory in place. If already uninstalled, allow automatic removal
+or restore this branch to run the removal command immediately.
 
 NetworkManager documents the event ordering and forced disconnect behavior
 in its [dispatcher reference](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/NetworkManager-dispatcher.html).
