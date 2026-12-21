@@ -534,26 +534,28 @@ dispatcher_admin() {
 }
 
 configure_dispatcher() {
-  local wifi="$1" upstream="$2" consent="$3" template approval expected
-  template="$(<"$BACKEND_DIR/dispatcher.py")" || die "Missing Omaspot dispatcher"
+  local wifi="$1" upstream="$2" consent="$3" rc expected
   if [[ -z $PROFILE_UUID && $consent == "$wifi/$upstream" ]]; then
     read -r PROFILE_UUID </proc/sys/kernel/random/uuid || die "Cannot allocate profile UUID"
     printf '%s\n' "$PROFILE_UUID" >"$PROFILE_FILE" || die "Cannot record profile UUID"
   fi
-  approval="APPROVAL = ($UID, '$wifi', '$upstream', '$PROFILE_UUID')"
-  expected="${template/APPROVAL = None/$approval}"
-  if [[ -n $PROFILE_UUID && -f $DISPATCHER && -x $DISPATCHER && ! -L $DISPATCHER &&
-        $(<"$DISPATCHER") == "$expected" && $(stat -c '%u:%a' "$DISPATCHER") == 0:755 ]]; then
-    return 0
+  if [[ -n $PROFILE_UUID && -f $DISPATCHER && ! -L $DISPATCHER &&
+        $(stat -c '%u:%a' "$DISPATCHER") == 0:755 ]]; then
+    expected="OMASPOT2 $UID $wifi $upstream $PROFILE_UUID"
+    "$DISPATCHER" --verify "$expected" "$BACKEND_DIR" >>"$LOG_FILE" 2>&1 && return 0
   fi
   if [[ $consent != "$wifi/$upstream" ]]; then
     printf '%s/%s\n' "$wifi" "$upstream"
     exit 42
   fi
-  dispatcher_admin install "$wifi" "$upstream" "$PROFILE_UUID" "$template" >>"$LOG_FILE" 2>&1 ||
-    die "Firewall setup was cancelled or failed||Approve installation to enable hotspot sharing."
-  [[ -f $DISPATCHER && ! -L $DISPATCHER && -x $DISPATCHER &&
-     $(<"$DISPATCHER") == "$expected" && $(stat -c '%u:%a' "$DISPATCHER") == 0:755 ]] || die "Cannot verify dispatcher installation"
+  /usr/bin/python3 -I "$BACKEND_DIR/dispatcher-setup.py" "$DISPATCHER" "$wifi" "$upstream" \
+    "$PROFILE_UUID" >>"$LOG_FILE" 2>&1 && return 0
+  rc=$?
+  case "$rc" in
+    43) die "Could not build firewall integration||Check base-devel and libnm, then retry." ;;
+    44) die "Cannot verify dispatcher installation" ;;
+    *) die "Firewall setup was cancelled or failed||Approve installation to enable hotspot sharing." ;;
+  esac
 }
 
 wait_dispatcher() {

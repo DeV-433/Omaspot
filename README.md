@@ -91,7 +91,10 @@ station connection before activation. Auto channel respects the chosen band.
 ### Firewall (UFW)
 
 On first start with UFW installed, review the Wi-Fi and Ethernet interfaces
-shown in the panel. **Install and start** requests administrator approval
+shown in the panel. **Install and start** builds the C dispatcher locally
+as your user with GCC, pkg-config and libnm headers (Arch packages
+`base-devel` and `libnm`). The build needs no network access. Setup discards
+the temporary build directory and requests administrator approval
 for a root-owned NetworkManager hook in
 `/etc/NetworkManager/dispatcher.d/90-omaspot-<uid>`. Review the code before
 approving. It runs on network events, adding temporary IPv4 rules for DHCP,
@@ -99,7 +102,9 @@ DNS and forwarding while the approved hotspot is active.
 
 Normal starts and stops reuse the approval, including changes to the name,
 key, channel or band. A changed interface pair, profile UUID or helper
-requires setup again. This prototype expects NetworkManager's automatic
+requires setup again. Changing the pair or UUID reuses the existing binary.
+Changes to the C source or setup script trigger a new build and approval.
+A build failure leaves the existing installation in place. This prototype expects NetworkManager's automatic
 10.42.x.0/24 subnet. If NetworkManager disappears without a down event,
 rules may remain until a later event on the same adapter, removal or reboot.
 
@@ -161,6 +166,8 @@ node --test tests/model.test.js
 bash tests/backend.test.sh
 bash tests/lifecycle.test.sh
 python3 tests/profile.test.py   # offline, requires libnm and PyGObject
+SANITIZE=1 bash tests/firewall.test.sh  # ASan and UBSan
+bash tests/compare-dispatchers.sh       # requires local commit b0b9ce1 and sudo -n
 bash tests/firewall.test.sh     # isolated namespaces, requires sudo -n, dbus-daemon and nm-dispatcher
 bash tests/polling.sh           # Omarchy session, isolated Quickshell and simulated AP
 ```

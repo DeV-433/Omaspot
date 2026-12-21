@@ -3,7 +3,8 @@
 **Recommendation** — Keep this branch experimental. It meets the one-time
 setup goal in the simulated lifecycle and requires no resident watcher.
 Test desktop authorization, a real AP and logout before considering a merge.
-The baseline is `main` at `4827659`.
+The integration branch started at `main` commit `4827659`. Performance
+comparisons use the last Python dispatcher on this branch, `b0b9ce1`.
 
 ## User experience
 
@@ -14,6 +15,16 @@ The approval is specific to the user, hotspot UUID, interface pair and exact
 helper contents. One pair is supported per user. Changing hardware replaces
 that approval. Recreating the profile for new credentials, band or channel
 preserves its UUID.
+
+The unprivileged Python setup script compiles a private snapshot of
+`dispatcher.c` with GCC and libnm, discards the build directory, and passes
+the resulting bytes to the installer in the same Polkit request. The
+installer stages a root-owned ELF with the approval appended, probes it
+under the caller UID, retires the previous hook and replaces it atomically.
+The initial transition from Python requires approval. A changed interface
+pair or UUID reuses the same binary with a new approval. The ordinary start
+path verifies the executable and source fingerprints as the user. It needs
+neither GCC nor the Python setup script running on every event.
 
 Normal operation uses NetworkManager events. The hook verifies the live AP
 mode, user permissions, shared IPv4 configuration, Ethernet uplink, route and
@@ -64,7 +75,9 @@ for positive tests. The unmodified hook rejected an absent AP.
 | Incorrect UUID, adapter, mode, permissions, route or subnet | No rules granted |
 | DHCP discovery and renewal, UDP DNS and Ethernet forwarding | Expected packet counters advanced |
 | Unrelated UDP input | Dropped |
-| Fifth insertion failed | Prior insertions rolled back |
+| Injected partial insertion failure | Prior insertions rolled back |
+| Broken source, invalid executable or cancelled setup | No replacement installed |
+| Python upgrade, changed radio and five regular restarts | Migration passed, build reused for radio change and restarts |
 | Forced kill after four insertions | Four rules remained until the next down event, then all cleared |
 | Failed deletion | Retry record retained, uninstall blocked until successful recovery |
 | Real Omarchy disable and remove commands with simulated shell IPC | Disable preserved the helper, removal triggered delayed cleanup |
@@ -81,26 +94,55 @@ after testing. Existing untagged UFW entries were preserved.
 
 ## Cost and limitations
 
-There is no persistent Omaspot firewall process. NetworkManager starts a
-short-lived Python process even for unrelated events. Across three runs of
-five samples each, median execution times ranged from 12.4–13.1 ms for unrelated
-events, 34–36 ms for activation and 34.4–38.4 ms for teardown. The earlier
-prototype measured 85–91 ms for teardown. The dispatcher now deletes all
-five tagged rules with one no-flush iptables-restore invocation and falls
-back to individual deletions on failure. These numbers
-exclude D-Bus delivery and substitute simulated radio data for live libnm
-queries. They are not end-to-end hotspot timings.
+Neither version keeps a dispatcher process resident. The native hook uses
+libnm directly and batches both insertion and deletion with
+`iptables-restore --noflush`. Failed deletion falls back to exact individual
+operations. The speedup includes these implementation changes.
+
+Three paired runs on x86_64 measured 20 events per scenario after one
+warmup, then repeated separately for memory. The table gives the median
+of the three medians, Python followed by C. CPU includes command children.
+Peak PSS samples only the dispatcher via /proc at approximately 0.2 ms
+intervals and can miss short peaks. Earlier process-tree measurements
+included children and used different radio fixtures.
+
+| Scenario | Wall ms (Python → C) | CPU ms (Python → C) | Peak PSS MiB (Python → C) |
+|---|---:|---:|---:|
+| Unrelated event | 11.99 → 5.42 | 11.75 → 5.17 | 5.19 → 1.02 |
+| Real libnm, no AP on private bus | 89.94 → 8.18 | 89.11 → 8.24 | 18.73 → 1.47 |
+| Simulated activation | 34.62 → 20.57 | 34.67 → 22.26 | 7.80 → 1.26 |
+| Simulated teardown | 35.68 → 18.18 | 27.61 → 10.35 | 7.79 → 1.18 |
+
+Activation wall medians ranged from 34.41–34.80 ms for Python and
+20.50–20.69 ms for C. Teardown ranged from 35.32–38.48 and 17.13–18.73 ms
+respectively. These direct calls exclude dispatcher D-Bus delivery and
+replace the live AP lookup on positive paths. They do not measure time
+until a phone can connect.
+
+Ordinary startup verification increased from 1.64 to 4.72 ms (median of
+three 50-call averages). Adding that check to the simulated activation
+gives an estimated 36.26 versus 25.29 ms for those two components.
+Five production builds including pkg-config took 294–312 ms with a
+295 ms median. The stripped ELF was 26,752 bytes before approval data.
+Maximum child RSS during compilation was about 87 MiB. Installation and
+Polkit time are separate.
+
+## Limitations
 
 - A dispatcher depends on receiving an event. If NetworkManager crashes
   without sending one, there is no independent watcher to immediately
   remove rules. A later relevant event, explicit removal or reboot can
   recover. This is a disadvantage compared with the transient prototype.
-- Installation authorizes a Python installer and the supplied helper code
-  as root. Review both files before granting that permission. No passwordless
+- Installation authorizes a Python installer and the locally built executable
+  as root. Fingerprints detect changes but do not authenticate the source
+  or toolchain. Review the code and trust the local build environment
+  before approving. No passwordless
   sudo rule, generic Polkit exemption or systemd service is installed.
 - The one-request result counts backend requests, not actual password
   dialogs. Desktop policy, NetworkManager permissions or interrupted
   pre-upgrade rule cleanup can introduce separate prompts.
+- If the previous hook cannot run its retirement routine, replacement stops
+  to preserve recovery state. Repair the old runtime dependencies first.
 - A custom subnet outside NetworkManager's 10.42.x.0/24 range is rejected.
   Existing untagged UFW rules can mask failures during live device testing.
 - The desktop prompt, physical Wi-Fi clients, actual logout and reboot
@@ -112,7 +154,11 @@ queries. They are not end-to-end hotspot timings.
 Run `bash tests/lifecycle.test.sh` for mocked authorization and
 `bash tests/polling.sh` in Omarchy for the panel flow. Inspect and run
 `bash tests/firewall.test.sh` on a development host with sudo access for the
-isolated integration test. These tests do not require installing the helper
+isolated integration test. Run `SANITIZE=1 bash tests/firewall.test.sh`
+for AddressSanitizer and UBSan. Both passed. The fixture simulates partial
+insertion failures by writing individual rules. Production uses one batch.
+Run `bash tests/compare-dispatchers.sh` with the baseline commit available
+locally to reproduce the comparison and legacy migration. These tests do not require installing the helper
 on the host.
 
 To try the prototype, switch to `prototype/dispatcher-firewall`. If you
