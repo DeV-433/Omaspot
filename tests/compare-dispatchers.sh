@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for version in b0b9ce1 native; do
+for version in b0b9ce1 7fa8b34 native; do
   echo "$version"
   dir="$tmp/$version"
   mkdir "$dir"
@@ -33,7 +33,7 @@ awk -v a="$start" -v b="$EPOCHREALTIME" "BEGIN {print (b-a)*20, \"ms wall per wa
 cd - >/dev/null
 WARM
   sed -i '/^\[\[ ! -e \$state\/ready \]\]$/a source ./warm; python3 tests/dispatcher-bench.py "$target" "$PROFILE_UUID" real' "$dir/tests/firewall.test.sh"
-  sed -i '/^# Measure the installed process/,$d' "$dir/tests/firewall.test.sh"
+  sed -i '/^# Measure the installed process/,$d; /^other=2222/,$d' "$dir/tests/firewall.test.sh"
   cat >>"$dir/tests/firewall.test.sh" <<'INNER'
 python3 tests/dispatcher-bench.py "$target" "$PROFILE_UUID" simulated
 [[ $(iptables -S) == "$baseline" ]]
