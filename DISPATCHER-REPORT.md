@@ -1,10 +1,10 @@
-# Omaspot dispatcher prototype
+# Omaspot firewall dispatcher
 
-**Recommendation** — Keep this branch experimental. It meets the one-time
-setup goal in the simulated lifecycle and requires no resident watcher.
-Test desktop authorization, a real AP and logout before considering a merge.
-The integration branch started at `main` commit `4827659`. Performance
-comparisons use the last Python dispatcher on this branch, `b0b9ce1`.
+The native dispatcher is included in `main`. It met the one-time setup
+goal in the simulated lifecycle and requires no resident watcher. Desktop
+authorization, a physical hotspot and logout still need live verification.
+The last revision before the dispatcher integration was `4827659`.
+Performance comparisons use the Python dispatcher at `b0b9ce1`.
 
 ## User experience
 
@@ -161,12 +161,11 @@ Run `bash tests/compare-dispatchers.sh` with the baseline commit available
 locally to reproduce the comparison and legacy migration. These tests do not require installing the helper
 on the host.
 
-To try the prototype, switch to `prototype/dispatcher-firewall`. If you
-install the integration, stop the hotspot and choose **Remove firewall
-integration** before switching back to `main`. The equivalent command on
-this branch is `backend/omaspotctl remove-dispatcher`. Switching branches leaves the
-plugin directory in place. If already uninstalled, allow automatic removal
-or restore this branch to run the removal command immediately.
+Before rolling back to `4827659`, stop the hotspot and choose **Remove
+firewall integration** in the panel or run `backend/omaspotctl remove-dispatcher`.
+Switching revisions leaves the plugin directory in place, so automatic
+removal will not trigger. If already uninstalled, allow automatic removal
+or restore the current version to run the removal command immediately.
 
 NetworkManager documents the event ordering and forced disconnect behavior
 in its [dispatcher reference](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/NetworkManager-dispatcher.html).
