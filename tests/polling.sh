@@ -1,0 +1,92 @@
+#!/bin/bash
+# Run an isolated Quickshell instance with real panel timers and a fake AP.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/backend"
+cp -r *.qml Model.js i18n "$tmp/"
+for item in "$OMARCHY_PATH"/shell/*; do
+  [[ ${item##*/} == shell.qml ]] || ln -s "$item" "$tmp/"
+done
+sed -i -e 's|Quickshell.env("HOME") + "/.local/state/omarchy/settings"|String(Qt.resolvedUrl(".")).slice(7)|' \
+  -e 's/watchDevices = true/watchDevices = false/' "$tmp/Panel.qml"
+cat >"$tmp/backend/omaspotctl" <<'MOCK'
+#!/bin/bash
+cd "$(dirname "$0")/.."
+case "$1" in
+  generate-key) echo abcdefghijklmnopqrst ;;
+  status)
+    if [[ -n ${OMASPOT_CLIENT_CACHE:-} ]]; then sleep 0.03; fi
+    echo "$2 ${OMASPOT_CLIENT_CACHE:+cached}" >>polls
+    if [[ ! -f active ]]; then echo inactive; exit; fi
+    printf 'active\twlan0\t0\t\t\t6\t2437\nstations=1\n'
+    if [[ $2 == --brief ]]; then
+      printf 'aa:bb:cc:dd:ee:ff\t*\t*\tconnected\n'
+    else
+      printf 'aa:bb:cc:dd:ee:ff\t10.42.0.9\tphone\tconnected\n'
+    fi ;;
+esac
+MOCK
+chmod +x "$tmp/backend/omaspotctl"
+cat >"$tmp/shell.qml" <<'QML'
+import QtQuick
+import Quickshell
+ShellRoot {
+  Loader {
+    id: loader
+    source: "Panel.qml"
+    onLoaded: console.log("PANEL_READY")
+  }
+  Timer {
+    interval: 7500
+    running: true
+    onTriggered: {
+      var p = loader.item
+      p.watchDevices = true
+      p.wifiSnapshot = "simulated device event"
+      verify.start()
+    }
+  }
+  Timer {
+    id: verify
+    interval: 100
+    repeat: true
+    property int step: 0
+    onTriggered: {
+      var p = loader.item
+      if (step === 0 && p.connectedCount === 1) {
+        p.open()
+        step++
+      } else if (step === 1 && p.connectedDevices[0].name === "phone") {
+        p.refreshStatus()
+        p.refreshStatus()
+        step++
+      } else if (step === 2 && p.connectedCount === 1) {
+        verify.interval = 400
+        step++
+      } else if (step === 3) {
+        console.log("CACHE_READY")
+        Qt.quit()
+      }
+    }
+  }
+}
+QML
+# Keep the actual popup hidden during the test.
+sed -i 's/^    open: root.opened$/    open: false/' "$tmp/Panel.qml"
+export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
+timeout 16 quickshell -p "$tmp" --no-color >"$tmp/log" 2>&1 &
+runner=$!
+sleep 1.5
+pid=$(pgrep -P "$runner" -x quickshell)
+ticks=$(awk '{print $14+$15}' "/proc/$pid/stat")
+sleep 5
+echo "Idle Quickshell CPU ticks in 5 seconds: $(( $(awk '{print $14+$15}' "/proc/$pid/stat") - ticks )) at $(getconf CLK_TCK) Hz"
+grep -E '^(Rss|Pss):' "/proc/$pid/smaps_rollup"
+[[ $(wc -l <"$tmp/polls") == 1 ]]
+touch "$tmp/active"
+wait "$runner" || { tail -30 "$tmp/log"; exit 1; }
+grep CACHE_READY "$tmp/log"
+[[ $(grep -c '^--brief' "$tmp/polls") == 2 ]]
+[[ $(grep -c '^--snapshot cached' "$tmp/polls") == 2 ]]

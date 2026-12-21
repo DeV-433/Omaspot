@@ -9,6 +9,7 @@ mkdir -p "$HOME/.local/state/omarchy/settings/omaspot"
 echo 11111111-1111-4111-8111-111111111111 > "$HOME/.local/state/omarchy/settings/omaspot/profile-uuid"
 cat > "$tmp/nmcli" <<'MOCK'
 #!/bin/bash
+echo query >> "$HOME/queries"
 echo 'wlan0:wifi:connected:11111111-1111-4111-8111-111111111111'
 MOCK
 cat > "$tmp/iw" <<'MOCK'
@@ -58,6 +59,26 @@ if SCAN=failed backend/omaspotctl clients --brief > "$tmp/out"; then exit 1; fi
 [[ ! -s $tmp/out && $(cat "$tmp/calls") == info ]]
 [[ $(SCAN=joined backend/omaspotctl clients --snapshot) == $'stations=1\naa:bb:cc:dd:ee:ff\t10.42.0.9\tphone\tconnected' ]]
 [[ $(cat "$tmp/calls") == $'info\nip\nip\ndig' ]]
+
+# Combined polls use a single NM query and never turn a failed scan into zero.
+: >"$tmp/queries"
+active=$'active\twlan0\t0\t\t\t6\t2437'
+[[ $(SCAN=joined backend/omaspotctl status --brief) == "$active"$'\nstations=1\n'"$row" ]]
+[[ $(cat "$tmp/queries") == query ]]
+if SCAN=failed backend/omaspotctl status --brief >"$tmp/out"; then exit 1; fi
+[[ $(cat "$tmp/out") == "$active" ]]
+[[ $(SCAN=empty backend/omaspotctl status --snapshot) == "$active"$'\nstations=0' ]]
+
+# The current MAC/IP pair is authoritative, even with cached DNS results.
+: >"$tmp/calls"
+cached=$'stations=1\naa:bb:cc:dd:ee:ff\t10.42.0.9\tcached\tconnected\n'
+[[ $(OMASPOT_CLIENT_CACHE="$cached" SCAN=joined backend/omaspotctl status --snapshot) == "$active"$'\n'"${cached%$'\n'}" ]]
+[[ $(cat "$tmp/calls") == $'info\nip' ]]
+for stale in "${cached/0.9/0.8}" "${cached/aa:bb/ff:bb}" "${cached/cached/<invalid>}"; do
+  [[ $(OMASPOT_CLIENT_CACHE="$stale" SCAN=joined backend/omaspotctl status --snapshot) == *$'\tphone\tconnected' ]]
+done
+[[ $(grep -c '^dig$' "$tmp/calls") == 3 ]]
+[[ $(OMASPOT_CLIENT_CACHE="$cached" SCAN=empty backend/omaspotctl status --snapshot) == "$active"$'\nstations=0' ]]
 
 # Service failures must not look like a clean stop or a missing adapter.
 printf '#!/bin/bash\nexit 8\n' > "$tmp/nmcli"

@@ -288,8 +288,20 @@ Panel {
   }
 
   function refreshStatus() {
-    if (startPending || stopProc.running || statusProc.running) return
+    if (startPending || stopProc.running) return
+    if (statusProc.running) {
+      statusProc.refreshQueued = true
+      return
+    }
     statusProc.obsolete = false
+    statusProc.refreshQueued = false
+    statusProc.scanStarted = Date.now()
+    statusProc.brief = !opened
+    // A cache hit must never extend the original one-minute window.
+    var useCache = opened && scanAvailable && lastClientsRaw.length < 65536
+      && statusProc.scanStarted < statusProc.cacheUntil
+    statusProc.environment = { OMASPOT_CLIENT_CACHE: useCache ? lastClientsRaw : "" }
+    if (!useCache) statusProc.cacheUntil = opened ? statusProc.scanStarted + 60000 : 0
     statusProc.running = true
   }
 
@@ -305,22 +317,10 @@ Panel {
     namesNeedDnsmasq = Model.dnsmasqMissing(raw)
   }
 
-  // Reads the iw station table (plus neighbour-table addresses), so this
-  // never needs polkit and never blocks on a prompt.
-  function refreshClients() {
-    if (!hotspotActive) return
-    clientsTimer.restart()
-    if (!clientsProc.running) {
-      clientsProc.brief = !opened
-      clientsProc.scanStarted = Date.now()
-      clientsProc.running = true
-    }
-  }
-
   function applyClients(raw) {
-    if (!hotspotActive || clientsProc.scanStarted < lastDeviceSeenMs) return
     var clients = raw === lastClientsRaw && scanAvailable ? connectedDevices : Model.parseSnapshot(raw)
     scanAvailable = clients !== null
+    if (!scanAvailable) statusProc.cacheUntil = 0
     if (raw !== lastClientsRaw) {
       lastClientsRaw = raw
       connectedDevices = clients || []
@@ -329,7 +329,8 @@ Panel {
     // wins, and lost visibility starts a fresh grace period.
     if (!scanAvailable || connectedCount > 0) lastDeviceSeenMs = Date.now()
     if (!scanAvailable || connectedCount > 0 || idleShutdown === "off") return
-    idleMinutesLeft = Math.ceil(Number(idleShutdown) - (clientsProc.scanStarted - lastDeviceSeenMs) / 60000)
+    var elapsed = Math.max(0, statusProc.scanStarted - lastDeviceSeenMs)
+    idleMinutesLeft = Math.ceil(Number(idleShutdown) - elapsed / 60000)
     if (idleMinutesLeft <= 0) {
       // Avoid repeated immediate stop attempts if NetworkManager refuses.
       lastDeviceSeenMs = Date.now()
@@ -341,7 +342,6 @@ Panel {
     refreshStatus()
     refreshInterfaces()
     refreshDnsmasqCheck()
-    refreshClients()
   }
 
   function applyStatus(raw) {
@@ -354,6 +354,7 @@ Panel {
         root.notify(message, strings.t("error.networkManager"),
           "\u{f0028}", 15000, "normal")
       }
+      if (hotspotActive) applyClients("")
       statusError = strings.t("error.status")
       return
     }
@@ -386,8 +387,8 @@ Panel {
       }
       saveState()
       scheduleQr()
-      refreshClients()
     }
+    if (status === "active") applyClients(result.snapshot)
     if (status === "inactive" && previous !== status) {
       if (result.reason === "" && !result.shutdown && errorMessage === "" && statusError === "") {
         if (previous === "active") showError(strings.t("error.stopped"))
@@ -399,7 +400,7 @@ Panel {
       qrRuns = []
       qrSize = 0
       qrFor = ""
-      clientsTimer.stop()
+      statusProc.cacheUntil = 0
       lastDeviceSeenMs = 0
       scanAvailable = false
       lastClientsRaw = ""
@@ -751,7 +752,12 @@ Panel {
   Process {
     id: statusProc
     property bool obsolete: false
-    command: [root.backendPath, "status"]
+    property bool refreshQueued: false
+    property bool brief: true
+    property real scanStarted: 0
+    property real cacheUntil: 0
+    command: [root.backendPath, "status", brief ? "--brief" : "--snapshot"]
+    onExited: if (refreshQueued) Qt.callLater(root.refreshStatus)
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyStatus(text) }
   }
 
@@ -832,7 +838,6 @@ Panel {
       if (code !== 0) {
         root.pendingIdleMinutes = 0
         root.status = "active"
-        root.refreshClients()
         root.scheduleQr()
       }
       root.stopExitCode = code
@@ -853,16 +858,6 @@ Panel {
       write(root.ssid + "\n")
       write(root.password + "\n")
     }
-  }
-
-  Process {
-    id: clientsProc
-    property real scanStarted: 0
-    property bool brief: false
-    command: [root.backendPath, "clients", brief ? "--brief" : "--snapshot"]
-    // Opening during a brief scan must not leave placeholder names for 5s.
-    onExited: if (brief && root.opened) Qt.callLater(root.refreshClients)
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyClients(text) }
   }
 
   Process { id: notifyProc }
@@ -914,8 +909,8 @@ Panel {
     id: networkChanged
     interval: 350
     onTriggered: {
-      if (statusProc.running) networkChanged.restart()
-      else root.refreshStatus()
+      statusProc.cacheUntil = 0
+      root.refreshStatus()
     }
   }
 
@@ -926,13 +921,12 @@ Panel {
     // Check once on load and after actions. No wakeups while closed and off.
     repeat: true
     running: root.opened || root.hotspotActive || root.busy
-    interval: root.busy && !root.statusError ? 1000 : root.opened ? 3000 : root.hotspotActive ? 10000 : 15000
-    onTriggered: root.refreshStatus()
-  }
-  Timer {
-    id: clientsTimer
-    interval: root.opened ? 5000 : 10000
-    onTriggered: root.refreshClients()
+    // Wi-Fi events trigger an immediate check. Keep a slower fallback for
+    // an empty AP, except when monitoring the idle shutdown deadline.
+    interval: root.statusError ? 5000 : root.busy ? 1000
+      : root.opened ? (root.hotspotActive ? 5000 : 10000)
+      : root.scanAvailable && root.connectedCount === 0 && root.idleShutdown === "off" ? 15000 : 10000
+    onTriggered: if (!statusProc.running) root.refreshStatus()
   }
   Timer { id: saveTimer; interval: 400; repeat: false; onTriggered: root.saveState() }
   Timer { id: qrTimer; interval: 220; repeat: false; onTriggered: root.generateQr() }

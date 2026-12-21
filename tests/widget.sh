@@ -24,10 +24,15 @@ cat >>"$tmp/Panel.qml" <<'QML'
       networkChanged.stop()
       root.watchDevices = false
       root.status = "active"
+      root.scanAvailable = true
+      if (statusTimer.interval !== 15000) throw Error("Empty AP fallback")
+      root.idleShutdown = "15"
+      if (statusTimer.interval !== 10000) throw Error("Idle deadline fallback")
+      root.idleShutdown = "off"
       root.ssid = "<img>"
       root.scanAvailable = true
       root.connectedDevices = [{ name: "one", ip: "*" }, { name: "two", ip: "*" }]
-      if (!statusTimer.running) throw Error("Active hotspot not monitored")
+      if (!statusTimer.running || statusTimer.interval !== 10000) throw Error("Active hotspot not monitored")
       if (root.heroMeta !== strings.tn("status.connected", 2).arg(Commons.I18n.formatNumber(2)))
         throw Error("Wrong device count")
       if (!root.hostWidget || root.hostWidget.tooltip.indexOf("‹img›") < 0 || root.hostWidget.tooltip.includes("%2"))

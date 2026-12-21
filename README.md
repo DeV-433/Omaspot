@@ -144,6 +144,7 @@ bash tests/backend.test.sh
 bash tests/lifecycle.test.sh
 python3 tests/profile.test.py   # offline, requires libnm and PyGObject
 bash tests/firewall.test.sh     # optional, uses sudo -n and a new network namespace
+bash tests/polling.sh           # Omarchy session, isolated Quickshell and simulated AP
 ```
 
 `Panel.qml` is loaded through a `Loader`; if an edit there doesn't appear in
@@ -152,12 +153,18 @@ keep serving the cached panel component.
 
 ## Status checks
 
-Omaspot checks once at startup, when the panel opens and after hotspot actions.
-While the panel is closed, an active hotspot checks station membership for
-the bar count and idle shutdown. Opening the panel also looks up client
-addresses and hostnames. When the
-panel is closed and the hotspot is off, polling stops. Changes to Wi-Fi device state or mode trigger a fresh check through
-Quickshell's NetworkManager integration, including when the panel is closed.
+Omaspot checks at startup, on panel open, after hotspot actions and on
+Wi-Fi device events. With the panel closed and hotspot off there is no
+periodic polling. Changes during a scan queue one follow-up check.
+
+One backend call checks the active profile and connected stations. An open
+panel refreshes every 5 seconds while broadcasting and every 10 seconds
+while off. The closed bar checks every 10 seconds while broadcasting,
+stretching to 15 seconds when empty with idle shutdown disabled.
+
+Only the open panel requests IP addresses and names. It reuses validated
+hostnames in memory for up to 60 seconds while both MAC and IP still match.
+A missing or incomplete station scan resets the idle grace period.
 
 ## Translations
 

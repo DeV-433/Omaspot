@@ -210,3 +210,14 @@ test("SSID validation rejects line separators and malformed UTF-16 without throw
     assert.deepEqual(Model.validate(strings, { ...state, ssid }), [en["validation.name"]])
   assert.deepEqual(Model.validate(strings, { ...state, ssid: "📡".repeat(8) }), [])
 })
+
+test("combined polls preserve scan completeness and inactive diagnostics", () => {
+  const active = "active\twlan0\t0\t\t\t6\t2437\n"
+  const scan = raw => Model.parseSnapshot(Model.parseStatus(active + raw).snapshot)
+  assert.deepEqual(scan("stations=0\n"), [])
+  assert.equal(scan("stations=0"), null)
+  assert.equal(scan(""), null)
+  assert.equal(scan("stations=1\n"), null)
+  assert.equal(scan("stations=1\naa:bb:cc:dd:ee:ff\t*\t*\tconnected\n").length, 1)
+  assert.equal(Model.parseStatus("inactive\t\t\t\tfailed\nreport\n").report, "report")
+})
