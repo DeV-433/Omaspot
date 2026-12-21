@@ -17,7 +17,7 @@ and follows the Omarchy shell's theme.
 - Optional automatic turn-off after 15 or 30 minutes with no device connected
 - Auto-detected Wi-Fi card and internet source
 - 2.4 GHz or 5 GHz, with automatic or manual channel
-- Shares the default-route connection (ethernet or Wi-Fi) via NetworkManager shared mode
+- Shares Ethernet via NetworkManager shared mode
 - Plain-language errors with a next step, and **Copy log** for a full
   diagnostic report
 - The hotspot is owned by NetworkManager, so it survives shell reloads and
@@ -30,11 +30,11 @@ shared-mode DHCP/DNS, and `python-gobject` (the NetworkManager bindings the
 backend uses to create its profile without exposing the passphrase):
 
 ```sh
-yay -S --needed dnsmasq python-gobject
+yay -S --needed dnsmasq python-gobject iw iproute2
 ```
 
-If any are missing, starting the hotspot fails with a plain-language error
-naming the package to install.
+Run `backend/omaspotctl doctor` to check dependencies, including the Python
+bindings and, on machines with UFW, `pkexec` and `iptables`.
 
 ## Install
 
@@ -62,41 +62,32 @@ code before installing it from a source you don't trust.
 Click the bar icon to open the panel, adjust the settings if needed, then flip
 the switch. Settings are locked while the hotspot is on.
 
-A fresh install starts with the name `Omaspot` and the key `omaspot123`.
-**Change the key before sharing the network.** Settings are saved per user in
+A fresh install uses the name `Omaspot` and generates a random 20-character
+key. Upgrades preserve saved keys. If you still use the old default key,
+change it before sharing. Settings are saved per user in
 `~/.local/state/omarchy/settings/io.github.devanshu.omaspot.json`, outside the
 plugin folder.
 
-### Sharing Wi-Fi over Wi-Fi
+### Internet source
 
-NetworkManager's shared mode always shares through the **default route**.
-If the internet source is set to something that is not the default route,
-Omaspot refuses to start and says so, rather than sharing the wrong
-connection. Set the source to Auto in that case.
-
-One hardware caveat: on some Wi-Fi cards (tested: Intel) NetworkManager
-cannot run a station and an access point on the same radio at once — its
-supplicant refuses to start the AP while a station connection exists.
-
-- Sharing the Wi-Fi connection itself (laptop on a router Wi-Fi, hotspot
-  shares it) is therefore **not supported** on such cards. Omaspot refuses
-  up front with an explanation. (`create_ap` handled this through a
-  virtual interface; NetworkManager's AP path does not on this hardware.)
-- With ethernet plugged in, Omaspot disconnects the station Wi-Fi first
-  and then starts the hotspot. Your router-Wi-Fi connection comes back
-  when the hotspot stops and Wi-Fi reconnects.
+Make Ethernet the default route before starting. Omaspot rejects Wi-Fi
+upstreams even with two radios. An explicitly selected source must match
+the default route. Auto prefers an idle adapter that supports access point
+mode. If only a connected adapter is available, Omaspot disconnects its
+station connection before activation. Auto channel respects the chosen band.
 
 ### Firewall (UFW)
 
-NetworkManager's shared mode expects a firewalld-style trusted interface,
-but Omarchy enables UFW with a default-deny incoming policy — which
-silently blocks the DHCP/DNS traffic hotspot devices need (the phone
-associates, then fails to connect). The first start therefore asks for
-your password **once per Wi-Fi/upstream pair** to add narrow UFW rules
-(DHCP and DNS in on the hotspot interface, forwarding out the upstream).
-The rules persist across reboots and are left in place when the hotspot
-stops; remove them any time with `sudo ufw delete` (see `sudo ufw status
-numbered`).
+When UFW is installed, Omaspot requests authorization through polkit to
+install temporary IPv4 rules for DHCP, DNS and forwarding to the selected
+upstream. Each rule carries the hotspot UUID. Stopping the hotspot or
+detecting an unexpected stop removes those rules and may prompt again.
+If cleanup is interrupted, the next start retries it. Temporary rules
+do not survive reboot.
+
+Earlier releases added persistent, untagged UFW rules. Omaspot leaves these
+alone because their ownership cannot be verified. Review them with
+`sudo ufw status numbered` before removing any obsolete entries.
 
 ### Joining and automatic turn-off
 
@@ -135,8 +126,11 @@ holding the Wi-Fi card. Log back in and flip the switch to start again.
 Omaspot creates one NetworkManager connection profile, **Omaspot hotspot**,
 restricted to your user (`connection.permissions`). NetworkManager stores
 the passphrase in that profile's root-owned file; Omaspot itself only ever
-passes it on stdin, never on a command line. Nothing is kept in `/tmp`. To
-remove the profile entirely: `nmcli connection delete id 'Omaspot hotspot'`.
+passes it on stdin, never on a command line. The profile UUID is recorded in
+`~/.local/state/omarchy/settings/omaspot/profile-uuid`. Omaspot leaves any
+older profiles without a recorded UUID alone. To remove an old profile,
+verify its UUID with `nmcli connection show` and use
+`nmcli connection delete uuid <UUID>`.
 
 ## Development
 
@@ -145,7 +139,11 @@ omarchy plugin validate .
 bash -n backend/omaspotctl
 python3 -m py_compile backend/nm-add-profile.py
 backend/omaspotctl doctor   # check dependencies from a terminal
-node --test tests/model.test.js   # Model.js parsing/validation checks
+node --test tests/model.test.js
+bash tests/backend.test.sh
+bash tests/lifecycle.test.sh
+python3 tests/profile.test.py   # offline, requires libnm and PyGObject
+bash tests/firewall.test.sh     # optional, uses sudo -n and a new network namespace
 ```
 
 `Panel.qml` is loaded through a `Loader`; if an edit there doesn't appear in

@@ -11,7 +11,7 @@
   "error.stop": "Could not stop the hotspot",
   "error.stopped": "Hotspot is off||NetworkManager no longer lists the hotspot as active. Open Omaspot to restart it.",
   "log.copyHint": "Copies a full diagnostic report to paste into an agent",
-  "network.autoHint": "On Auto, a hotspot sharing Wi-Fi uses that network's band and channel.",
+  "network.autoHint": "Auto picks a channel within the selected band.",
   "network.channel": "Channel %1",
   "network.saved": "%1 · saved",
   "network.unavailable": "%1 · unavailable",

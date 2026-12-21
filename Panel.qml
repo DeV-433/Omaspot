@@ -95,7 +95,7 @@ Panel {
   // locked while the hotspot runs are dimmed to read as locked.
   readonly property real settingsOpacity: settingsEditable ? 1 : 0.72
   property string ssid: "Omaspot"
-  property string password: "omaspot123"
+  property string password: ""
   property string band: "2.4"
   property string channelMode: "auto"
   property string channel: "1"
@@ -146,7 +146,7 @@ Panel {
   readonly property string backendPath: String(Qt.resolvedUrl("backend/omaspotctl")).replace(/^file:\/\//, "")
   readonly property bool busy: status === "starting" || status === "stopping"
   readonly property bool hotspotActive: status === "active"
-  readonly property bool settingsEditable: !hotspotActive && !busy
+  readonly property bool settingsEditable: settingsLoaded && !hotspotActive && !busy
   readonly property string statusLabel: status === "active" ? strings.t("ui.active")
     : status === "starting" ? strings.t("ui.starting.progress")
     : status === "stopping" ? strings.t("ui.stopping.progress") : strings.t("ui.inactive")
@@ -182,9 +182,13 @@ Panel {
     channel = state.channel
     upstream = state.upstream
     idleShutdown = state.idleShutdown
-    settingsLoaded = true
-    scheduleQr()
     lastSavedText = stateText()
+    if (password === "") {
+      generateKey.running = true
+    } else {
+      settingsLoaded = true
+      scheduleQr()
+    }
     if (upstreamOptions.length === 1 && upstream !== "auto")
       upstreamOptions = [{ value: "auto", label: strings.t("ui.auto.detect") }, { value: upstream, label: strings.t("network.saved").arg(upstream) }]
   }
@@ -427,6 +431,7 @@ Panel {
   }
 
   function startHotspot() {
+    if (!settingsLoaded) return
     var errors = Model.validate(strings, { ssid: ssid, password: password, band: band, channelMode: channelMode, channel: channel })
     if (errors.length > 0) {
       showError(errors.join(" · "))
@@ -460,7 +465,7 @@ Panel {
     statusProc.obsolete = true
     status = "stopping"
     saveState()
-    // The backend deactivates its own NetworkManager profile by id, so
+    // The backend deactivates its own NetworkManager profile by UUID, so
     // "auto" still stops a hotspot even when the panel's cached interface
     // name is stale.
     stopProc.command = [backendPath, "stop", hotspotInterface !== "" ? hotspotInterface : "auto"]
@@ -692,7 +697,7 @@ Panel {
 
   FileView {
     id: stateFile
-    path: root.statePath
+    path: ""
     watchChanges: false
     atomicWrites: true
     printErrors: false
@@ -700,14 +705,37 @@ Panel {
       root.loadState(text())
       secureStatePermissionTimer.restart()
     }
-    onLoadFailed: root.loadState("")
+    onLoadFailed: root.showError(strings.t("error.permissions"))
     onSaved: secureStatePermissionTimer.restart()
   }
 
   Process {
     id: ensureStateDir
-    command: ["mkdir", "-p", root.stateDir]
-    onExited: stateFile.reload()
+    // Create the file privately before FileView performs its first atomic save.
+    command: ["bash", "-c", 'umask 077; mkdir -p -- "$1" && { test -f "$2" || (set -C; printf "{}" >"$2"); }', "omaspot", root.stateDir, root.statePath]
+    onExited: function(code) {
+      if (code === 0) stateFile.path = root.statePath
+      else root.showError(strings.t("error.permissions"))
+    }
+  }
+
+  Process {
+    id: generateKey
+    command: [root.backendPath, "generate-key"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var key = String(text || "").trim()
+        root.settingsLoaded = true
+        if (/^[A-Za-z0-9_-]{20}$/.test(key)) {
+          root.password = key
+          root.saveState()
+          root.scheduleQr()
+        } else {
+          root.showError(strings.t("validation.length"))
+        }
+      }
+    }
   }
 
   Process {

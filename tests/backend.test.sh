@@ -5,9 +5,11 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME=$tmp PATH="$tmp:$PATH"
+mkdir -p "$HOME/.local/state/omarchy/settings/omaspot"
+echo 11111111-1111-4111-8111-111111111111 > "$HOME/.local/state/omarchy/settings/omaspot/profile-uuid"
 cat > "$tmp/nmcli" <<'MOCK'
 #!/bin/bash
-echo 'wlan0:wifi:connected:Omaspot hotspot'
+echo 'wlan0:wifi:connected:11111111-1111-4111-8111-111111111111'
 MOCK
 cat > "$tmp/iw" <<'MOCK'
 #!/bin/bash
@@ -62,7 +64,7 @@ classify_failure "NetworkManager Python bindings are unavailable" "Start failed"
 # A NetworkManager outage must preserve the active marker. A later device
 # event can rediscover our AP without requiring a restart or another start.
 [[ -f "$ACTIVE_MARKER" ]]
-printf '%s\n' '#!/bin/bash' 'echo "wlan0:wifi:connected:Omaspot hotspot"' >"$tmp/nmcli"
+printf '%s\n' '#!/bin/bash' 'echo "wlan0:wifi:connected:11111111-1111-4111-8111-111111111111"' >"$tmp/nmcli"
 [[ $(backend/omaspotctl status) == $'active\twlan0\t0\t\t\t6\t2437' ]]
 printf '%s\n' '#!/bin/bash' 'echo "wlan0:wifi:disconnected:"' >"$tmp/nmcli"
 printf '%s\n' '#!/bin/bash' 'echo running' >"$tmp/systemctl"

@@ -4,17 +4,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -r -- "$tmp"' EXIT
-cp -r manifest.json *.qml Model.js i18n "$tmp/"
+cp -r manifest.json *.qml Model.js i18n backend "$tmp/"
+sed -i '/^command_name=/a [[ $command_name == generate-key ]] || exit 1' "$tmp/backend/omaspotctl"
 sed -i -e 's|Quickshell.env("HOME") + "/.local/state/omarchy/settings"|String(Qt.resolvedUrl(".")).slice(7)|' \
   -e '/^    watchDevices = true$/d' \
-  -e '/^    ensureStateDir.running = true$/d' \
+  -e 's/^    ensureStateDir.running = true$/    root.quickStart(); if (root.busy) throw Error("Started before settings loaded"); ensureStateDir.running = true/' \
   -e '/^  Component.onCompleted: {/,/^  }/s/^    refreshStatus()$/    verify.start()/' \
   -e '$d' "$tmp/Panel.qml"
 cat >>"$tmp/Panel.qml" <<'QML'
   Timer {
     id: verify
-    interval: 100
+    interval: 250
     onTriggered: {
+      if (!root.settingsLoaded || root.password.length !== 20) throw Error("Missing generated key")
       if (statusTimer.running || statusProc.running) throw Error("Polling while closed and off")
       root.watchDevices = true
       root.wifiSnapshot = "test AP"
@@ -33,9 +35,19 @@ cat >>"$tmp/Panel.qml" <<'QML'
       if (!Model.startedNotice(strings, "demo", "5", "36").body.includes("demo"))
         throw Error("Missing network details")
       root.status = "inactive"
+      if (!root.settingsLoaded || root.password.length !== 20) throw Error("Missing generated key")
       if (statusTimer.running) throw Error("Polling after shutdown")
     }
   }
 }
 QML
 omarchy agent look plugin "$tmp" --out "$tmp/widget.png"
+state="$tmp/io.github.devanshu.omaspot.json"
+[[ $(stat -c %a "$state") == 600 ]]
+python3 - "$state" <<'PYKEY'
+import json, re, sys
+assert re.fullmatch("[A-Za-z0-9_-]{20}", json.load(open(sys.argv[1]))["password"])
+PYKEY
+before=$(sha256sum "$state")
+omarchy agent look plugin "$tmp" --out "$tmp/reload.png"
+[[ $(sha256sum "$state") == "$before" ]]

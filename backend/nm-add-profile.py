@@ -7,7 +7,7 @@ The passphrase travels on stdin only, never in argv, so it cannot leak
 through /proc/<pid>/cmdline. It is stored by NetworkManager itself
 (psk-flags NONE) in the root-owned profile file, restricted to this user
 (connection.permissions), so later edits need no admin prompt in an
-active session. Prints nothing on success; errors go to stderr with any
+active session. Prints the new UUID on success; errors go to stderr with any
 occurrence of the passphrase redacted.
 """
 
@@ -34,7 +34,7 @@ def main():
         return 2
     con_id = sys.argv[1]
 
-    lines = sys.stdin.read().splitlines()
+    lines = sys.stdin.read().split("\n")
     lines += [""] * (6 - len(lines))
     ssid, password, iface, band, channel_text, width = lines[:6]
     SECRET = password
@@ -104,6 +104,8 @@ def main():
         else:
             if remote is None:
                 EXIT_CODE = fail("NetworkManager did not return the new profile")
+            else:
+                print(remote.get_uuid())
         loop.quit()
 
     def on_client(_src, result, _data):
@@ -114,7 +116,11 @@ def main():
             EXIT_CODE = fail("cannot reach NetworkManager: %s" % exc)
             loop.quit()
             return
-        client.add_connection_async(build(), True, None, on_added, None)
+        try:
+            client.add_connection_async(build(), True, None, on_added, None)
+        except Exception as exc:
+            EXIT_CODE = fail("failed to add the hotspot profile: %s" % exc)
+            loop.quit()
 
     def on_timeout():
         global EXIT_CODE
