@@ -131,9 +131,12 @@ classify_failure() {
   FAIL_HINT="Open Omaspot and select Copy log for the NetworkManager error."
   # Match the cause before generic wrappers like "Failed to add connection".
   case "${text,,}" in
+    *"interactive authentication required"*"firewall: ufw rule failed"*|\
+    *"authentication was cancelled"*"firewall: ufw rule failed"*|\
+    *"access denied"*"firewall: ufw rule failed"*|\
     *"firewall: ufw rule failed (exit 126)"*|*"error executing command as another user"*)
       FAIL_TITLE="Firewall authorization was declined"
-      FAIL_HINT="Start the hotspot again and approve the UFW rules for this connection." ;;
+      FAIL_HINT="Start the hotspot again and authorize the temporary firewall service." ;;
     *"firewall: ufw rule failed"*)
       FAIL_TITLE="Could not apply hotspot firewall rules"
       FAIL_HINT="Open Omaspot and select Copy log to see which UFW rule failed." ;;
@@ -401,7 +404,8 @@ start_nm() {
   need iw
   need dnsmasq
   if command -v ufw >/dev/null 2>&1; then
-    need pkexec
+    [[ -r $BACKEND_DIR/watch-activation.py ]] || die "Missing hotspot firewall watcher"
+    need systemd-run
     need iptables
   fi
   need python3
@@ -490,7 +494,7 @@ start_nm() {
 
 # Use nonpersistent IPv4 rules. Each rule belongs to one activation and
 # can be removed by exact match without touching an administrator's rules.
-firewall_rule() {
+build_rule() {
   local action="$1" index="$2" wifi="$3" upstream="$4" addr="$5" uuid="$6"
   local -a rule
   case "$index" in
@@ -503,7 +507,13 @@ firewall_rule() {
     5) rule=(FORWARD -i "$wifi" -o "$upstream" -s "$addr") ;;
     *) return 1 ;;
   esac
-  local -a cmd=(/usr/bin/iptables -w 5 "$action" "${rule[@]}" -m comment --comment "omaspot-$uuid" -j ACCEPT)
+  cmd=(/usr/bin/iptables -w 5 "$action" "${rule[@]}" -m comment --comment "omaspot-$uuid" -j ACCEPT)
+}
+
+# Compatibility only: retire rules recorded by the previous release.
+firewall_rule() {
+  local -a cmd
+  build_rule "$@" || return 1
   if command -v omarchy-shell >/dev/null 2>&1; then
     timeout 2 omarchy-shell -q omarchy.polkit expect "${cmd[*]}" \
       "Omaspot: update temporary hotspot firewall rules" >/dev/null 2>&1 || true
@@ -514,19 +524,43 @@ firewall_rule() {
 ensure_firewall_rules() {
   [[ $1 != "$2" ]] || return 1
   command -v ufw >/dev/null 2>&1 || return 0
-  local wifi="$1" upstream="$2" addr index rc boot
+  local wifi="$1" upstream="$2" addr index path watcher rc=0
+  local -a cmd properties=()
+  # systemd parses the Exec* strings. Only allow validated single tokens.
+  valid_iface "$wifi" && valid_iface "$upstream" && valid_uuid "$PROFILE_UUID" || return 1
+  path="$(nmcli -g GENERAL.CON-PATH device show "$wifi")" || return 1
+  [[ $path =~ ^/org/freedesktop/NetworkManager/ActiveConnection/[0-9]+$ ]] || return 1
   addr="$(ip -4 -o addr show dev "$wifi" scope global | awk 'NR == 1 {print $4}')"
   valid_ipv4 "${addr%/*}" && [[ $addr == */24 ]] || return 1
-  read -r boot </proc/sys/kernel/random/boot_id || return 1
+  watcher="$(<"$BACKEND_DIR/watch-activation.py")" || return 1
+  [[ -n $watcher ]] || return 1
+
+  # Register every rollback before insertion. A failed start also runs
+  # ExecStopPost. Missing individual rules must not skip later deletions.
   for index in {1..5}; do
-    rc=0
-    firewall_rule -I "$index" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" || rc=$?
-    if (( rc != 0 )); then
-      append_log "firewall: ufw rule failed (exit $rc): insert $index"
-      return 1
-    fi
-    printf '%s %s %s %s %s %s\n' "$boot" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" "$index" >>"$FIREWALL_MARKER" || return 1
+    build_rule -I "$index" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" || return 1
+    properties+=("--property=ExecStartPost=!${cmd[*]}")
+    build_rule -D "$index" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" || return 1
+    properties+=("--property=ExecStopPost=-!${cmd[*]}")
   done
+
+  # Request the system manager's normal transient-unit authorization once.
+  # Only the fixed iptables commands override DynamicUser via the ! prefix.
+  # Pass the watcher by value so no system service reads the plugin directory.
+  systemd-run --system --quiet --collect --service-type=notify --expand-environment=no \
+    --unit="omaspot-$PROFILE_UUID.service" --description="Omaspot temporary hotspot firewall" \
+    -p DynamicUser=yes -p NoNewPrivileges=yes -p CapabilityBoundingSet=CAP_NET_ADMIN \
+    -p ProtectHome=yes -p ProtectSystem=strict -p PrivateTmp=yes -p PrivateDevices=yes \
+    -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectControlGroups=yes \
+    -p RestrictSUIDSGID=yes -p RestrictNamespaces=yes -p LockPersonality=yes \
+    -p 'RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET' \
+    -p TimeoutStartSec=35s -p TimeoutStopSec=35s -p NotifyAccess=main \
+    "${properties[@]}" /usr/bin/python3 -I -c "$watcher" "$path" "$PROFILE_UUID" \
+    >>"$LOG_FILE" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    append_log "firewall: ufw rule failed (exit $rc): transient service omaspot-$PROFILE_UUID"
+    return 1
+  fi
 }
 
 cleanup_firewall() {
@@ -766,7 +800,7 @@ doctor() {
     return 0
   fi
   if command -v ufw >/dev/null 2>&1; then
-    specs+=('pkexec|polkit|blocking|' 'iptables|iptables|blocking|')
+    specs+=('systemd-run|systemd|blocking|' 'iptables|iptables|blocking|')
   fi
   local -a absent=()
 
