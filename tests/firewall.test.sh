@@ -3,8 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} != --isolated ]]; then
-  exec sudo -n unshare --net --mount --propagation private --pid --fork --kill-child --mount-proc \
-    bash tests/firewall.test.sh --isolated "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/mnt)"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  flags=(-Wall -Wextra -Werror -O2 -s -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now)
+  if [[ ${SANITIZE:-} ]]; then flags+=(-fsanitize=address,undefined -fno-sanitize-recover=all -g); fi
+  gcc "${flags[@]}" backend/dispatcher.c -o "$tmp/real" $(pkg-config --cflags --libs libnm)
+  python3 tests/dispatcher-fixture.py | gcc "${flags[@]}" -x c - -o "$tmp/mock" -Wl,--no-as-needed $(pkg-config --cflags --libs libnm)
+  sudo -n unshare --net --mount --propagation private --pid --fork --kill-child --mount-proc \
+    bash tests/firewall.test.sh --isolated "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/mnt)" "$tmp"
+  exit
 fi
 [[ $$ == 1 && $(readlink /proc/self/ns/net) != "$2" && $(readlink /proc/self/ns/mnt) != "$3" ]]
 [[ $(ip -o link show | wc -l) == 1 ]]
@@ -39,30 +46,28 @@ source backend/omaspotctl
 PROFILE_UUID=11111111-1111-4111-8111-111111111111
 target=/etc/NetworkManager/dispatcher.d/90-omaspot-$PKEXEC_UID
 state=/run/omaspot-$PKEXEC_UID
-admin() { /usr/bin/python3 -I -c "$(<backend/dispatcher-install.py)" "$@"; }
+build=$4
+admin() {
+  local -a args=("$@")
+  if [[ $1 == install ]]; then
+    mapfile -t chunks < <(base64 -w 60000 "$5")
+    digest=$(cat backend/dispatcher.c backend/dispatcher-setup.py | sha256sum)
+    args=("${@:1:4}" "${digest%% *}" "${chunks[@]}")
+  fi
+  /usr/bin/python3 -I -c "$(<backend/dispatcher-install.py)" "${args[@]}"
+}
 event() { python3 tests/dispatcher-event.py "$1" "${2:-$PROFILE_UUID}" "${3:-wlan0}"; }
 
 # The test has a veth instead of an AP. Replace only libnm's observations.
-template=$(python3 - <<'PY'
-from pathlib import Path
-s=Path('backend/dispatcher.py').read_text()
-print(s[:s.index('def live():')]+'''def live():
-    if not Path("/run/link").exists():
-        return None
-    data = dict(path="/org/freedesktop/NetworkManager/ActiveConnection/42",
-                wifi=True, ap=True, shared=True, ethernet=True, interface=WIFI,
-                permissions=["user:" + pwd.getpwuid(UID).pw_name + ":"])
-    override = Path("/run/link").read_text().strip()
-    if override:
-        data[override] = False
-    return data
-
-
-'''+s[s.index('def approved('):])
-PY
-)
+template=$build/mock
 # Unmodified dispatcher must fail closed with no real AP on this bus.
-admin install wlan0 eth0 "$PROFILE_UUID" "$(<backend/dispatcher.py)"
+admin install wlan0 eth0 "$PROFILE_UUID" "$build/real"
+# Reject malformed staging without disturbing the last usable hook.
+before=$(sha256sum "$target")
+printf '\177ELF OMASPOT2 ' >"$HOME/broken"
+if admin install wlan0 eth0 "$PROFILE_UUID" "$HOME/broken" 2>/dev/null; then exit 1; fi
+[[ $(sha256sum "$target") == "$before" ]]
+"$target" --probe
 if event up >"$HOME/no-ap" 2>&1; then exit 1; fi
 [[ ! -e $state/ready ]]
 admin install wlan0 eth0 "$PROFILE_UUID" "$template"
@@ -179,18 +184,6 @@ event up "$other"
 [[ $(iptables -S) == "$baseline" ]]
 echo 'Missed down recovery passed'
 
-# Instrument only firewall calls for deterministic failure injection.
-faulty=${template/'def firewall(action, rule):'/'def firewall(action, rule):
-    fault = Path("/run/fault")
-    if fault.exists() and rule[0] == "FORWARD":
-        if action == "-I" and fault.read_text() == "kill":
-            os.kill(os.getpid(), 9)
-        if action == fault.read_text():
-            return 2'}
-faulty=${faulty/'def delete_batch(entries):'/'def delete_batch(entries):
-    if Path("/run/fault").exists():
-        return False'}
-admin install wlan0 eth0 "$PROFILE_UUID" "$faulty"
 touch /run/link
 printf %s -I >/run/fault
 if event up >"$HOME/rejected" 2>&1; then exit 1; fi
@@ -250,7 +243,7 @@ rm /run/fault
 event up "$other" wlan1
 [[ -s $state/missing && -x $target && $(iptables -S) == "$baseline" ]]
 # Age the root-owned observation instead of waiting a minute.
-echo -61 >"$state/missing"
+echo 0 >"$state/missing"
 touch "$state/address.new" "$state/ready.new"
 event up "$other" wlan1
 [[ ! -e $target && ! -e $state && $(iptables -S) == "$baseline" ]]
@@ -278,4 +271,5 @@ if admin remove 2>/dev/null; then exit 1; fi
 rm "$target"
 ln -s "$HOME/ready" "$target"
 if admin install wlan0 eth0 "$PROFILE_UUID" "$template" 2>/dev/null; then exit 1; fi
+if grep -Eq 'AddressSanitizer|LeakSanitizer|runtime error:|GLib.*CRITICAL' "$HOME/dispatcher.log"; then exit 1; fi
 echo 'Replacement, removal and unrelated-file protection passed'

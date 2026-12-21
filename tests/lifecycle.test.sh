@@ -9,11 +9,18 @@ cp -r backend "$tmp/"
 ctl="$tmp/backend/omaspotctl"
 # The mock installation is user-owned. Simulate the ownership check only
 # for this file without touching real system locations.
+sed -i 's/if st.st_uid or/if st.st_uid != os.getuid() or/' "$tmp/backend/dispatcher-setup.py"
 cat >"$tmp/stat" <<'MOCK'
 #!/bin/bash
 if [[ $* == "-c %u:%a $HOME/dispatcher" ]]; then echo 0:755; else exec /usr/bin/stat "$@"; fi
 MOCK
 chmod +x "$tmp/stat"
+cat >"$tmp/gcc" <<'MOCK'
+#!/bin/bash
+echo build >>"$HOME/builds"
+exec /usr/bin/gcc "$@"
+MOCK
+chmod +x "$tmp/gcc"
 sed -i 's|^DISPATCHER=.*|DISPATCHER="$HOME/dispatcher"|;s|^DISPATCH_STATE=.*|DISPATCH_STATE="$HOME"|' "$ctl"
 run="$HOME/.local/state/omarchy/settings/omaspot"
 first=$("$ctl" generate-key)
@@ -59,8 +66,9 @@ case "${0##*/} $*" in
     if [[ ${deny_cleanup:-} && $* == *" -D "* ]]; then exit 126; fi
     if [[ ${deny:-} ]]; then exit 126; fi
     if [[ $7 == install ]]; then
-      approval="APPROVAL = ($UID, '$8', '$9', '${10}')"
-      echo "${11/APPROVAL = None/$approval}" >"$HOME/dispatcher"
+      printf '%s' "${@:12}" | base64 -d >"$HOME/dispatcher"
+      hash=$(sha256sum "$HOME/dispatcher" | cut -d' ' -f1)
+      printf '\nOMASPOT2 %s %s %s %s %s %s\n' "$UID" "$8" "$9" "${10}" "${11}" "$hash" >>"$HOME/dispatcher"
       chmod 755 "$HOME/dispatcher"
     elif [[ $7 == remove ]]; then rm -f "$HOME/dispatcher"; fi ;;
   "sleep "*) exit 0 ;;
@@ -135,6 +143,15 @@ grep -q 'device disconnect wlan0' "$tmp/calls"
 rm "$tmp/active" "$tmp/ready"
 [[ $("$ctl" status) == inactive* ]]
 [[ $(grep -c '^pkexec ' "$tmp/calls") == 2 ]]
+[[ $(wc -l <"$tmp/builds") == 2 ]] # cancelled build and approved build only
+cp "$tmp/backend/dispatcher.c" "$tmp/src"
+echo '#error broken source' >>"$tmp/backend/dispatcher.c"
+cp "$tmp/dispatcher" "$tmp/original"
+if single=1 approve wlan0/eth0 >"$tmp/report" 2>&1; then exit 1; fi
+grep -q 'Could not build' "$tmp/report"
+cmp "$tmp/dispatcher" "$tmp/original"
+[[ $(grep -c '^pkexec ' "$tmp/calls") == 2 ]]
+mv "$tmp/src" "$tmp/backend/dispatcher.c"
 # Changed helper contents require approval too. An old ready record is
 # never proof that the latest activation installed its rules.
 echo '# changed' >>"$tmp/dispatcher"
