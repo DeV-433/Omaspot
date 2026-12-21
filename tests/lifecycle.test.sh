@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end backend protocol with no real radios, D-Bus writes or privileges.
 set -euo pipefail
+trap 'echo "Test failed at ${BASH_SOURCE[0]}:$LINENO" >&2' ERR
 cd "$(dirname "$0")/.."
+pkg-config --print-errors --exists libnm
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp" PATH="$tmp:$PATH"
@@ -77,7 +79,7 @@ case "${0##*/} $*" in
 esac
 MOCK
 chmod +x "$tmp/mock"
-for cmd in nmcli ip iw python3 pkexec dnsmasq ufw iptables omarchy-shell journalctl rfkill pacman systemctl busctl sleep; do
+for cmd in nmcli ip iw python3 pkexec dnsmasq ufw iptables iptables-restore omarchy-shell journalctl rfkill pacman systemctl busctl sleep; do
   ln -s mock "$tmp/$cmd"
 done
 start() { "$ctl" start auto auto 2.4 auto 0 <<< $'Demo\ntest-pass'; }
