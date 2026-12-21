@@ -19,6 +19,8 @@ case "$1" in
   start)
     read -r ssid
     read -r password
+    if [[ ! -f no_source ]]; then touch no_source; exit 45; fi
+    if [[ ! -f on_wifi ]]; then touch on_wifi; exit 46; fi
     if [[ -f installed && ! -f outdated ]]; then touch active; exit 0; fi
     echo wlan0/eth0
     exit 42 ;;
@@ -92,9 +94,16 @@ ShellRoot {
         step++
         verify.interval = 100
       } else if (step === 4 && p.status === "inactive") {
+        p.toggleHotspot()
+        step = 45
+      } else if (step === 45 && p.errorInfo.title === "No internet connection to share") {
+        p.toggleHotspot()
+        step = 46
+      } else if (step === 46 && p.errorInfo.title === "Ethernet required") {
+        if (!p.errorInfo.hint.includes("default internet connection")) throw Error("Missing Ethernet guidance")
         p.close()
         p.quickStart()
-        step++
+        step = 5
       } else if (step === 5 && p.opened && p.approvalPair === "wlan0/eth0") {
         if (p.setupTitle !== "One-time hotspot setup") throw Error("Missing first-time notice")
         p.dismissApproval()

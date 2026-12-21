@@ -18,7 +18,9 @@ BarWidget {
   readonly property string ssid: panelLoader.item && panelLoader.item.ssid
     ? panelLoader.item.ssid : "Omaspot"
   // Plain text in the bar's tooltip, so the network name is never read as markup.
-  readonly property string tooltip: root.status === "active"
+  readonly property string tooltip: panelLoader.item && panelLoader.item.statusError !== ""
+    ? strings.t("status.unknown")
+    : root.status === "active"
       ? (panelLoader.item && !panelLoader.item.scanAvailable
           ? strings.t("tooltip.unknown")
           : root.clients === 0 ? strings.t("tooltip.empty")

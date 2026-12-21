@@ -52,7 +52,7 @@ case "${0##*/} $*" in
     if [[ ! ${skip_ready:-} ]]; then echo "$uuid /org/freedesktop/NetworkManager/ActiveConnection/${path_id:-42}" >"$HOME/ready"; fi ;;
   "nmcli -w 20 connection down uuid $uuid") rm -f "$HOME/active" "$HOME/ready" ;;
   "nmcli device disconnect wlan0"|"nmcli connection delete uuid $uuid") ;;
-  "ip -o route get "*) echo "1.1.1.1 dev ${route:-eth0} src 10.0.0.1" ;;
+  "ip -o route get "*) [[ -z ${no_route:-} ]] || exit 1; echo "1.1.1.1 dev ${route:-eth0} src 10.0.0.1" ;;
   "ip -4 -o addr show "*) echo '2: wlan1 inet 10.42.0.1/24 scope global wlan1' ;;
   "iw dev "*" link")
     if [[ ${broken:-} ]]; then exit 1; fi
@@ -89,10 +89,20 @@ grep -q $'missing\tgi.NM\tpython-gobject' "$tmp/doctor"
 if missing=1 start 2>"$tmp/err"; then exit 1; fi
 grep -q 'bindings are missing' "$tmp/err"
 for route in wlan0 wlan9; do
-  if route="$route" broken=1 start 2>"$tmp/err"; then exit 1; fi
-  grep -q 'Wi-Fi sharing is disabled' "$tmp/err"
+  rc=0
+  route="$route" broken=1 start 2>"$tmp/err" || rc=$?
+  [[ $rc == 46 ]]
+  grep -q 'Ethernet required' "$tmp/err"
 done
+# Avoid suggesting Auto when the default connection itself cannot be shared.
+rc=0
+route=wlan0 "$ctl" start auto eth0 2.4 auto 0 <<< $'Demo\ntest-pass' 2>"$tmp/err" || rc=$?
+[[ $rc == 46 ]] && ! grep -q Auto "$tmp/err" || exit 1
 unset route
+rc=0
+no_route=1 start 2>"$tmp/err" || rc=$?
+[[ $rc == 45 ]]
+grep -q 'Connect Ethernet' "$tmp/err"
 if broken=1 start 2>"$tmp/err"; then exit 1; fi
 grep -q 'verify Wi-Fi' "$tmp/err"
 if grep -Eq 'device disconnect|connection (delete|up)|pkexec' "$tmp/calls"; then exit 1; fi
