@@ -39,8 +39,11 @@ function parseState(raw) {
 }
 
 function parseStatus(raw) {
-  var lines = String(raw || "").trim().split(/\r?\n/)
-  var line = lines[0] || ""
+  // Keep the trailing newline: a truncated "stations=0" is not an empty scan.
+  var text = String(raw || "").replace(/\r/g, "")
+  var boundary = text.indexOf("\n")
+  var line = boundary < 0 ? text : text.slice(0, boundary)
+  var tail = boundary < 0 ? "" : text.slice(boundary + 1)
   var fields = line.split("\t")
   return {
     state: fields[0] === "active" || fields[0] === "inactive" ? fields[0] : "unknown",
@@ -54,7 +57,8 @@ function parseStatus(raw) {
     // The hotspot ended because the system is shutting down: say nothing.
     shutdown: fields[0] !== "active" && fields[5] === "shutdown",
     // On that same poll, the diagnostic report follows the status line.
-    report: lines.slice(1).join("\n").trim()
+    report: fields[0] === "active" ? "" : tail.trim(),
+    snapshot: fields[0] === "active" ? tail : ""
   }
 }
 

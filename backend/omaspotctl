@@ -12,7 +12,8 @@
 # The Panel-facing protocol is unchanged from the create_ap backend on
 # main, so Panel.qml needed only the start-exit handling to learn that a
 # successful `start` now returns while the hotspot stays up:
-#   status     state <TAB> iface <TAB> pid <TAB> upstream <TAB> reason
+#   status [--brief|--snapshot] appends a station scan while active.
+#              state <TAB> iface <TAB> pid <TAB> upstream <TAB> reason
 #              [<TAB> channel <TAB> freq]; on the poll that notices an
 #              unexpected stop, the diagnostic report follows the line.
 #   doctor     ok|missing <TAB> command <TAB> package <TAB> level, then an
@@ -291,7 +292,11 @@ status() {
     fi
     # The pid field is part of the wire format but the panel ignores it
     # (NM's AP runs inside wpa_supplicant, so there is no hostapd pid).
-    printf 'active\t%s\t0\t\t\t%s\n' "$AP_IFACE" "$(ap_channel "$AP_IFACE")"
+    printf 'active\t%s\t0\t\t\t' "$AP_IFACE"
+    ap_channel "$AP_IFACE"
+    printf '\n'
+    # Reuse the UUID check above. A failed scan emits no station header.
+    if [[ -n ${1:-} ]]; then scan_clients "$1" || return 1; fi
     return 0
   elif [[ $? == 2 ]]; then
     printf 'unknown\n'
@@ -599,13 +604,12 @@ valid_mac() {
 # DHCP client names are chosen by whatever joins the hotspot, so they are
 # attacker-controlled text (arriving here via dnsmasq's DNS answers). Keep
 # a short conservative subset and drop the rest.
-clean_hostname() {
-  local name="${1%%$'\t'}"
+valid_hostname() {
+  local name="$1"
   case "$name" in
     '' | *[!A-Za-z0-9._-]*) return 1 ;;
   esac
-  [ "${#name}" -le 64 ] || return 1
-  printf '%s' "$name"
+  [ "${#name}" -le 64 ]
 }
 
 valid_ipv4() {
@@ -626,8 +630,12 @@ valid_ipv4() {
 # from its leases without needing file access.
 clients() {
   find_active_ap || return 0
+  scan_clients "$@"
+}
+
+scan_clients() {
   local iface="$AP_IFACE"
-  local station_line station_word mac key neigh_line neigh_ip neigh_mac field_i
+  local station_line station_word mac key neigh_line neigh_ip neigh_mac field_i _rest
   local -a neigh_words=()
   declare -A associated=() neigh=()
 
@@ -673,11 +681,21 @@ clients() {
     done < <(ip neigh show dev "$iface" 2>/dev/null)
   fi
 
-  # dnsmasq's own address on this interface is its DNS listen address;
-  # reverse lookups there resolve lease hostnames without file access.
-  local gw='' dns_out host
-  if (( ${#neigh[@]} )) && command -v dig >/dev/null 2>&1; then
-    gw="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk 'NR == 1 {split($4,a,"/"); print a[1]}')"
+  # The panel supplies the previous full snapshot for at most one minute.
+  # Revalidate both the current lease and hostname before reusing a name.
+  declare -A names=()
+  local host gw='' dns_out addr_line
+  if [[ -n ${OMASPOT_CLIENT_CACHE:-} ]]; then
+    while IFS=$'\t' read -r key neigh_ip host _rest; do
+      valid_mac "$key" && [[ ${neigh[$key]:-} == "$neigh_ip" && -n $neigh_ip ]] &&
+        valid_hostname "$host" && names["$key"]="$host"
+    done <<<"$OMASPOT_CLIENT_CACHE"
+  fi
+  if (( ${#neigh[@]} > ${#names[@]} )) && command -v dig >/dev/null 2>&1; then
+    addr_line="$(ip -4 -o addr show dev "$iface" 2>/dev/null)"
+    read -r _ _ _ gw _rest <<<"$addr_line"
+    gw="${gw%/*}"
+    valid_ipv4 "$gw" || gw=''
   fi
 
   local -a ordered=()
@@ -686,14 +704,15 @@ clients() {
   else
     mapfile -t ordered < <(printf '%s\n' "${!associated[@]}" | sort)
   fi
+  # Slow reverse DNS must not hold up the next status check indefinitely.
+  local deadline=$((SECONDS + 2))
   for key in "${ordered[@]}"; do
-    host='*'
-    if [ -n "$gw" ] && [ "${neigh[$key]:-*}" != '*' ]; then
-      dns_out="$(timeout 3 dig @"$gw" -x "${neigh[$key]}" +short +time=1 +tries=1 2>/dev/null)"
+    host="${names[$key]:-*}"
+    if [[ $host == '*' && -n $gw && -n ${neigh[$key]:-} && $SECONDS -lt $deadline ]]; then
+      dns_out="$(timeout 2 dig @"$gw" -x "${neigh[$key]}" +short +time=1 +tries=1 2>/dev/null)"
       dns_out="${dns_out%%$'\n'*}"
       dns_out="${dns_out%.}"
-      host="$(clean_hostname "$dns_out" || true)"
-      [ -n "$host" ] || host='*'
+      if valid_hostname "$dns_out"; then host="$dns_out"; fi
     fi
     printf '%s\t%s\t%s\t%s\n' "$key" "${neigh[$key]:-*}" "$host" connected
   done
@@ -792,7 +811,9 @@ esac
 case "$command_name" in
   generate-key) python3 -c 'import secrets; print(secrets.token_urlsafe(15))' ;;
   interfaces) interfaces ;;
-  status) status ;;
+  status)
+    [[ $# == 0 || ( $# == 1 && ( $1 == --brief || $1 == --snapshot ) ) ]] || die "status expects [--brief|--snapshot]"
+    status "$@" ;;
   doctor)
     [[ $# == 0 || ( $# == 1 && $1 == --dnsmasq ) ]] || die "doctor expects [--dnsmasq]"
     doctor "$@" ;;
