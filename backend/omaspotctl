@@ -43,6 +43,8 @@ LOG_FILE="$RUN_DIR/networkmanager.log"
 # is removed on the first inactive poll.
 ACTIVE_MARKER="$RUN_DIR/was-active"
 PROFILE_FILE="$RUN_DIR/profile-uuid"
+DISPATCHER="/etc/NetworkManager/dispatcher.d/90-omaspot-$UID"
+DISPATCH_STATE="/run/omaspot-$UID"
 FIREWALL_MARKER="$RUN_DIR/runtime-firewall"
 PROFILE_UUID=''
 export LC_ALL=C.UTF-8
@@ -351,6 +353,7 @@ start_nm() {
   local channel_mode="$4"
   local channel="$5"
   local ssid password
+  local consent="${6:-}"
 
   IFS= read -r ssid || true
   IFS= read -r password || true
@@ -401,7 +404,7 @@ start_nm() {
   need iw
   need dnsmasq
   if command -v ufw >/dev/null 2>&1; then
-    need pkexec
+    [[ $source_type == ethernet ]] || die "Firewall sharing requires Ethernet"
     need iptables
   fi
   need python3
@@ -435,6 +438,10 @@ start_nm() {
   cleanup_firewall || die "Could not remove previous hotspot firewall rules"
   local link profiles new_uuid
   link="$(iw dev "$wifi" link 2>/dev/null)" || die "Could not verify Wi-Fi adapter state"
+  valid_uuid "$PROFILE_UUID" || PROFILE_UUID=''
+  if command -v ufw >/dev/null 2>&1; then
+    configure_dispatcher "$wifi" "$default_upstream" "$consent"
+  fi
   if valid_uuid "$PROFILE_UUID"; then
     profiles="$(nmcli -t -f UUID connection show)" || die "Cannot inspect NetworkManager profiles"
     if grep -Fxq -- "$PROFILE_UUID" <<<"$profiles"; then
@@ -446,9 +453,12 @@ start_nm() {
   fi
 
   if ! new_uuid="$(printf '%s\n' "$ssid" "$password" "$wifi" "$band_char" "$channel_arg" "$width" \
-      | python3 "$BACKEND_DIR/nm-add-profile.py" "$CON_ID" 2>>"$LOG_FILE")" || ! valid_uuid "$new_uuid"; then
+      | OMASPOT_UUID="$PROFILE_UUID" python3 "$BACKEND_DIR/nm-add-profile.py" "$CON_ID" 2>>"$LOG_FILE")" || ! valid_uuid "$new_uuid"; then
     fail_start "$password" "start: add profile failed (wifi=$wifi band=$band channel=$channel_arg)" "Could not create the hotspot profile"
     return 1
+  fi
+  if valid_uuid "$PROFILE_UUID" && [[ $PROFILE_UUID != "$new_uuid" ]]; then
+    die "NetworkManager returned an unexpected hotspot UUID"
   fi
   PROFILE_UUID="$new_uuid"
   printf '%s\n' "$PROFILE_UUID" >"$PROFILE_FILE" || die "Cannot record hotspot profile UUID"
@@ -478,7 +488,7 @@ start_nm() {
     nmcli -w 20 connection down uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1
     die "Internet source changed while activating the hotspot"
   fi
-  if ! ensure_firewall_rules "$wifi" "$default_upstream"; then
+  if ! wait_dispatcher "$wifi"; then
     nmcli -w 20 connection down uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1
     cleanup_firewall || append_log "firewall: rollback incomplete"
     fail_start "$password" "start: firewall rules failed" "Could not apply hotspot firewall rules"
@@ -511,25 +521,71 @@ firewall_rule() {
   pkexec --user root "${cmd[@]}" >>"$LOG_FILE" 2>&1
 }
 
-ensure_firewall_rules() {
-  [[ $1 != "$2" ]] || return 1
-  command -v ufw >/dev/null 2>&1 || return 0
-  local wifi="$1" upstream="$2" addr index rc boot
-  addr="$(ip -4 -o addr show dev "$wifi" scope global | awk 'NR == 1 {print $4}')"
-  valid_ipv4 "${addr%/*}" && [[ $addr == */24 ]] || return 1
-  read -r boot </proc/sys/kernel/random/boot_id || return 1
-  for index in {1..5}; do
-    rc=0
-    firewall_rule -I "$index" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" || rc=$?
-    if (( rc != 0 )); then
-      append_log "firewall: ufw rule failed (exit $rc): insert $index"
-      return 1
-    fi
-    printf '%s %s %s %s %s %s\n' "$boot" "$wifi" "$upstream" "$addr" "$PROFILE_UUID" "$index" >>"$FIREWALL_MARKER" || return 1
-  done
+# For new activations only setup and removal invoke Polkit. The authorized
+# installer receives a snapshot, never a path to load after approval.
+dispatcher_admin() {
+  local installer
+  installer="$(<"$BACKEND_DIR/dispatcher-install.py")" || return 1
+  [[ -n $installer ]] || return 1
+  pkexec --user root /usr/bin/python3 -I -c "$installer" "$@"
 }
 
+configure_dispatcher() {
+  local wifi="$1" upstream="$2" consent="$3" template approval expected
+  template="$(<"$BACKEND_DIR/dispatcher.py")" || die "Missing Omaspot dispatcher"
+  if [[ -z $PROFILE_UUID && $consent == "$wifi/$upstream" ]]; then
+    read -r PROFILE_UUID </proc/sys/kernel/random/uuid || die "Cannot allocate profile UUID"
+    printf '%s\n' "$PROFILE_UUID" >"$PROFILE_FILE" || die "Cannot record profile UUID"
+  fi
+  approval="APPROVAL = ($UID, '$wifi', '$upstream', '$PROFILE_UUID')"
+  expected="${template/APPROVAL = None/$approval}"
+  if [[ -n $PROFILE_UUID && -f $DISPATCHER && -x $DISPATCHER && ! -L $DISPATCHER &&
+        $(<"$DISPATCHER") == "$expected" && $(stat -c '%u:%a' "$DISPATCHER") == 0:755 ]]; then
+    return 0
+  fi
+  if [[ $consent != "$wifi/$upstream" ]]; then
+    printf '%s/%s\n' "$wifi" "$upstream"
+    exit 42
+  fi
+  dispatcher_admin install "$wifi" "$upstream" "$PROFILE_UUID" "$template" >>"$LOG_FILE" 2>&1 ||
+    die "Firewall setup was cancelled or failed||Approve installation to enable hotspot sharing."
+  [[ -f $DISPATCHER && ! -L $DISPATCHER && -x $DISPATCHER &&
+     $(<"$DISPATCHER") == "$expected" && $(stat -c '%u:%a' "$DISPATCHER") == 0:755 ]] || die "Cannot verify dispatcher installation"
+}
+
+wait_dispatcher() {
+  command -v ufw >/dev/null 2>&1 || return 0
+  local path record i
+  path="$(nmcli -g GENERAL.CON-PATH device show "$1")" || return 1
+  [[ $path =~ ^/org/freedesktop/NetworkManager/ActiveConnection/[0-9]+$ ]] || return 1
+  for i in {1..80}; do
+    if [[ -f $DISPATCH_STATE/ready ]] && IFS= read -r record <"$DISPATCH_STATE/ready" &&
+      [[ $record == "$PROFILE_UUID $path" ]]; then return 0; fi
+    sleep 0.1
+  done
+  append_log "firewall: dispatcher did not confirm this activation"
+  return 1
+}
+
+remove_dispatcher() {
+  if find_active_ap; then die "Stop the hotspot before removing firewall integration"
+  elif [[ $? == 2 ]]; then die "NetworkManager is unavailable"; fi
+  [[ -e $DISPATCHER ]] || return 0
+  dispatcher_admin remove || die "Could not remove firewall integration"
+}
+
+# Compatibility with rules recorded by earlier versions.
 cleanup_firewall() {
+  # NM may return from "down" before the dispatcher finishes. Report
+  # incomplete removal instead of claiming success with rules still live.
+  if [[ -e $DISPATCH_STATE/address && ${command_name:-} != start* ]]; then
+    local i
+    for i in {1..50}; do
+      [[ -e $DISPATCH_STATE/address ]] || break
+      sleep 0.1
+    done
+    [[ ! -e $DISPATCH_STATE/address ]] || return 1
+  fi
   [[ -f $FIREWALL_MARKER ]] || return 0
   local boot wifi upstream addr uuid index current rc
   read -r current </proc/sys/kernel/random/boot_id || return 1
@@ -759,7 +815,7 @@ doctor() {
   local spec cmd package level install present
   local -a specs=("${DEP_SPECS[@]}")
   if [[ ${1:-} == --dnsmasq ]]; then
-    # Only the device-list hint is needed on panel open.
+    [[ ! -f $DISPATCHER ]] || printf 'dispatcher\tinstalled\n'
     present=missing
     command -v dnsmasq >/dev/null 2>&1 && present=ok
     printf '%s\tdnsmasq\tdnsmasq\tblocking\n' "$present"
@@ -803,7 +859,7 @@ if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 command_name="${1:-}"
 shift || true
 case "$command_name" in
-  start|stop)
+  start|start-approved|stop|remove-dispatcher)
     secure_run_dir || die "Cannot create hotspot state directory"
     exec 9>"$RUN_DIR/action.lock" || die "Cannot lock hotspot state"
     flock -n 9 || die "Another hotspot operation is in progress" ;;
@@ -817,6 +873,8 @@ case "$command_name" in
   doctor)
     [[ $# == 0 || ( $# == 1 && $1 == --dnsmasq ) ]] || die "doctor expects [--dnsmasq]"
     doctor "$@" ;;
+  remove-dispatcher) remove_dispatcher ;;
+  start-approved) [[ $# == 6 ]] || die "Missing approved interface pair"; start_nm "$@" ;;
   start) [ "$#" -eq 5 ] || die "start expects wifi, upstream, band, channel mode, channel"; start_nm "$@" ;;
   stop) [ "$#" -eq 1 ] || die "stop expects a Wi-Fi interface"; stop_nm "$1" ;;
   clients)

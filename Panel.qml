@@ -121,6 +121,10 @@ Panel {
   // True only while the backend reports dnsmasq missing; controls the
   // "names need dnsmasq" hint by the device list. Never gates the hotspot.
   property bool namesNeedDnsmasq: false
+  property bool integrationInstalled: false
+  property string approvalPair: ""
+  property bool confirmRemoval: false
+  readonly property bool confirming: approvalPair !== "" || confirmRemoval
   property var pasteJob: null
   property var pasteTargetField: null
   property string pasteSnapshot: ""
@@ -146,7 +150,7 @@ Panel {
   readonly property string backendPath: String(Qt.resolvedUrl("backend/omaspotctl")).replace(/^file:\/\//, "")
   readonly property bool busy: status === "starting" || status === "stopping"
   readonly property bool hotspotActive: status === "active"
-  readonly property bool settingsEditable: settingsLoaded && !hotspotActive && !busy
+  readonly property bool settingsEditable: settingsLoaded && !hotspotActive && !busy && !confirming && !removal.running
   readonly property string statusLabel: status === "active" ? strings.t("ui.active")
     : status === "starting" ? strings.t("ui.starting.progress")
     : status === "stopping" ? strings.t("ui.stopping.progress") : strings.t("ui.inactive")
@@ -159,7 +163,22 @@ Panel {
     Qt.callLater(function() { if (root.opened) keyCatcher.forceActiveFocus() })
   }
 
+  function dismissApproval() {
+    approvalPair = ""
+    confirmRemoval = false
+  }
+
+  function acceptApproval() {
+    if (!confirming || busy || hotspotActive) return
+    var pair = approvalPair
+    var remove = confirmRemoval
+    dismissApproval()
+    if (remove) removal.running = true
+    else startHotspot(pair)
+  }
+
   function close() {
+    dismissApproval()
     cancelPendingPaste()
     saveState()
     root.controller.hide()
@@ -272,6 +291,11 @@ Panel {
     if (!force && !(startOutDone && startErrDone)) return
     startExited = false
     startFinishTimer.stop()
+    if (startExitCode === 42 && /^[A-Za-z0-9_.-]{1,15}\/[A-Za-z0-9_.-]{1,15}$/.test(startReport)) {
+      approvalPair = startReport
+      if (!opened) open()
+      return
+    }
     showError(startStderr !== "" ? startStderr
       : startExitCode === 126 ? strings.t("error.backend") : strings.t("error.start"),
       startReport)
@@ -315,6 +339,7 @@ Panel {
 
   function applyDnsmasqCheck(raw) {
     namesNeedDnsmasq = Model.dnsmasqMissing(raw)
+    integrationInstalled = String(raw).includes("dispatcher\tinstalled")
   }
 
   function applyClients(raw) {
@@ -377,6 +402,7 @@ Panel {
     liveBand = result.liveBand
     liveChannel = result.liveChannel
     if (previous !== status && status === "active") {
+      dismissApproval()
       startPending = false
       // Idle grace runs from activation until a device actually joins.
       lastDeviceSeenMs = Date.now()
@@ -432,8 +458,8 @@ Panel {
     upstreamOptions = options
   }
 
-  function startHotspot() {
-    if (!settingsLoaded) return
+  function startHotspot(pair) {
+    if (!settingsLoaded || removal.running || confirming || busy || hotspotActive) return
     var errors = Model.validate(strings, { ssid: ssid, password: password, band: band, channelMode: channelMode, channel: channel })
     if (errors.length > 0) {
       showError(errors.join(" · "))
@@ -449,7 +475,9 @@ Panel {
     status = "starting"
     startPending = true
     saveState()
-    startProc.command = [backendPath, "start", hotspotInterfaceForStart(), upstream, band, channelMode, channel]
+    var args = [backendPath, pair ? "start-approved" : "start", hotspotInterfaceForStart(), upstream, band, channelMode, channel]
+    if (pair) args.push(pair)
+    startProc.command = args
     startProc.running = true
   }
 
@@ -774,6 +802,15 @@ Panel {
   }
 
   Process {
+    id: removal
+    command: [root.backendPath, "remove-dispatcher"]
+    onExited: function(code) {
+      if (code !== 0) root.showError(strings.t("integration.failed"))
+      root.refreshDnsmasqCheck()
+    }
+  }
+
+  Process {
     id: startProc
     stdinEnabled: true
     // stdout carries the diagnostic report on failure, stderr the headline.
@@ -800,6 +837,7 @@ Panel {
       write(root.password + "\n")
     }
     onExited: function(code) {
+      if (root.opened && code !== 42) root.refreshDnsmasqCheck()
       // A failed quick start is announced by its error, not as a success.
       if (code !== 0) {
         root.announceStart = false
@@ -1064,10 +1102,37 @@ Panel {
           anchors.verticalCenter: parent.verticalCenter
           checked: root.hotspotActive || root.status === "starting"
           busy: root.busy
-          enabled: !root.busy
+          enabled: !root.busy && !root.confirming && !removal.running
           foreground: root.foreground
           accent: Commons.Color.accent
           onToggled: root.toggleHotspot()
+        }
+      }
+
+      Column {
+        visible: root.confirming
+        width: parent.width
+        spacing: Style.space(10)
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          font.family: Style.font.family
+          font.pixelSize: root.fontBody
+          color: root.foreground
+          text: root.confirmRemoval ? strings.t("integration.removeHint")
+            : strings.t("integration.setup").arg(root.approvalPair)
+        }
+        Row {
+          spacing: Style.space(8)
+          Button {
+            text: strings.t("integration.cancel")
+            onClicked: root.dismissApproval()
+          }
+          Button {
+            text: root.confirmRemoval ? strings.t("integration.remove") : strings.t("integration.install")
+            onClicked: root.acceptApproval()
+          }
         }
       }
 
@@ -1075,6 +1140,7 @@ Panel {
       // hotspot is off the tile is a quiet placeholder rather than a fake code.
       Rectangle {
         width: parent.width
+        visible: !root.confirming
         height: Math.max(qrTile.height, cardInfo.implicitHeight) + Style.space(24)
         radius: Style.cornerRadius
         color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.035)
@@ -1788,6 +1854,13 @@ Panel {
             }
           }
         }
+      }
+      Button {
+        visible: root.integrationInstalled && !root.hotspotActive && !root.confirming
+        enabled: root.settingsEditable
+        fontSize: root.fontCaption
+        text: strings.t("integration.manage")
+        onClicked: root.confirmRemoval = true
       }
     }
   }

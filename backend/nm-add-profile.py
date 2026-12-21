@@ -63,6 +63,7 @@ def main():
 
         conn = NM.SettingConnection(
             id=con_id,
+            uuid=os.environ.get("OMASPOT_UUID") or None,
             type="802-11-wireless",
             interface_name=iface,
             autoconnect=False,

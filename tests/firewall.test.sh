@@ -1,21 +1,54 @@
 #!/usr/bin/env bash
-# Optional Linux integration test. All rule and link changes are isolated.
+# Real NetworkManager dispatcher, private bus, synthetic activation, real iptables.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} != --isolated ]]; then
-  exec sudo -n unshare --net -- bash tests/firewall.test.sh --isolated
+  exec sudo -n unshare --net --mount --propagation private --pid --fork --kill-child --mount-proc \
+    bash tests/firewall.test.sh --isolated "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/mnt)"
 fi
-[[ $(readlink /proc/self/ns/net) != "$(readlink /proc/1/ns/net)" ]]
+[[ $$ == 1 && $(readlink /proc/self/ns/net) != "$2" && $(readlink /proc/self/ns/mnt) != "$3" ]]
 [[ $(ip -o link show | wc -l) == 1 ]]
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-export HOME=$tmp
+for dir in /run /etc/NetworkManager/dispatcher.d /usr/lib/NetworkManager/dispatcher.d; do
+  mount -t tmpfs -o mode=0755 tmpfs "$dir"
+done
+export HOME=/run/test PKEXEC_UID=65534
+mkdir /run/dbus "$HOME"
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
+dbus-daemon --session --address="$DBUS_SYSTEM_BUS_ADDRESS" --fork
+/usr/lib/nm-dispatcher --persist --debug >"$HOME/dispatcher.log" 2>&1 &
+trap 'tail -30 "$HOME/dispatcher.log"' ERR
 source backend/omaspotctl
-secure_run_dir
 PROFILE_UUID=11111111-1111-4111-8111-111111111111
-ufw() { :; }
-timeout() { :; }
-pkexec() { shift 2; "$@"; }
+target=/etc/NetworkManager/dispatcher.d/90-omaspot-$PKEXEC_UID
+state=/run/omaspot-$PKEXEC_UID
+admin() { /usr/bin/python3 -I -c "$(<backend/dispatcher-install.py)" "$@"; }
+event() { python3 tests/dispatcher-event.py "$1" "${2:-$PROFILE_UUID}" "${3:-wlan0}"; }
+
+# The test has a veth instead of an AP. Replace only libnm's observations.
+template=$(python3 - <<'PY'
+from pathlib import Path
+s=Path('backend/dispatcher.py').read_text()
+print(s[:s.index('def live():')]+'''def live():
+    if not Path("/run/link").exists():
+        return None
+    data = dict(path="/org/freedesktop/NetworkManager/ActiveConnection/42",
+                wifi=True, ap=True, shared=True, ethernet=True, interface=WIFI,
+                permissions=["user:" + pwd.getpwuid(UID).pw_name + ":"])
+    override = Path("/run/link").read_text().strip()
+    if override:
+        data[override] = False
+    return data
+
+
+'''+s[s.index('def approved('):])
+PY
+)
+# Unmodified dispatcher must fail closed with no real AP on this bus.
+admin install wlan0 eth0 "$PROFILE_UUID" "$(<backend/dispatcher.py)"
+if event up >"$HOME/no-ap" 2>&1; then exit 1; fi
+[[ ! -e $state/ready ]]
+admin install wlan0 eth0 "$PROFILE_UUID" "$template"
+[[ $(stat -c '%u:%g:%a' "$target") == 0:0:755 ]]
 ip link add wlan0 type veth peer name phone
 ip addr add 10.42.0.1/24 dev wlan0
 ip link set wlan0 up
@@ -28,7 +61,10 @@ iptables -P INPUT DROP
 iptables -P FORWARD DROP
 iptables -A INPUT -i wlan0 -p tcp --dport 53 -j DROP
 baseline=$(iptables -S)
-ensure_firewall_rules wlan0 eth0
+ip route add default via 192.0.2.254 dev eth0
+touch /run/link
+event up
+[[ $(cat "$state/ready") == "$PROFILE_UUID /org/freedesktop/NetworkManager/ActiveConnection/42" ]]
 [[ $(iptables -S | grep -c "omaspot-$PROFILE_UUID") == 5 ]]
 # Inject Ethernet frames at the phone end, then check actual kernel counters.
 python3 - <<'PY'
@@ -58,10 +94,115 @@ iptables -nvxL INPUT
 [[ $(iptables -nvxL FORWARD | awk '/omaspot-/ {print $1}') == 1 ]]
 [[ $(iptables -nvxL INPUT | head -1) == *"DROP 1 packets"* ]]
 [[ $(iptables -nvxL INPUT | awk '/omaspot-/ {n+=$1} END {print n}') == 3 ]]
-cleanup_firewall
+# Queue replay and stale down must preserve one active set.
+event up
+event reapply
+event down
+[[ $(iptables -S | grep -c "omaspot-$PROFILE_UUID") == 5 ]]
+rm /run/link
+event down
+[[ $(iptables -S) == "$baseline" && ! -e $state/ready && ! -e $state/address ]]
+echo 'Normal, duplicate, stale and reapply events passed'
+# Measure the installed process, excluding the private D-Bus test sender.
+python3 - "$target" "$PROFILE_UUID" <<'PY'
+import os, statistics, subprocess, sys, time
+target, uuid = sys.argv[1:]
+samples = {"unrelated": [], "up": [], "down": []}
+for _ in range(5):
+    for name in samples:
+        if name == "up":
+            open("/run/link", "w").close()
+        elif name == "down":
+            os.unlink("/run/link")
+        args = ["other0", "up"] if name == "unrelated" else ["wlan0", name]
+        start = time.monotonic()
+        subprocess.run([target, *args], check=True, env=dict(os.environ, CONNECTION_UUID=uuid))
+        samples[name].append((time.monotonic()-start)*1000)
+for name, durations in samples.items():
+    print(name, round(statistics.median(durations), 1), "ms median")
+PY
 [[ $(iptables -S) == "$baseline" ]]
-ensure_firewall_rules wlan0 eth0
-firewall_rule -D 2 wlan0 eth0 10.42.0.1/24 "$PROFILE_UUID"
-cleanup_firewall
+
+other=22222222-2222-4222-8222-222222222222
+touch /run/link
+event up "$other"
+event up "$PROFILE_UUID" wlan1
 [[ $(iptables -S) == "$baseline" ]]
-echo 'Isolated firewall checks passed'
+for prop in wifi ap shared interface permissions ethernet; do
+  echo "$prop" >/run/link
+  if event up >"$HOME/rejected" 2>&1; then exit 1; fi
+  [[ $(iptables -S) == "$baseline" && ! -e $state/ready ]]
+done
+: >/run/link
+ip route del default
+if event up >"$HOME/rejected" 2>&1; then exit 1; fi
+ip route add default via 192.0.2.254 dev eth0
+ip addr add 10.42.1.1/24 dev wlan0
+if event up >"$HOME/rejected" 2>&1; then exit 1; fi
+ip addr del 10.42.1.1/24 dev wlan0
+[[ $(iptables -S) == "$baseline" ]]
+echo 'Identity, radio mode, permission, route and address checks passed'
+
+# Simulate a missing down (daemon interruption). An unrelated activation
+# on the same radio must retire stale rules without granting new ones.
+event up
+rm /run/link
+event up "$other"
+[[ $(iptables -S) == "$baseline" ]]
+echo 'Missed down recovery passed'
+
+# Instrument only firewall calls for deterministic failure injection.
+faulty=${template/'def firewall(action, rule):'/'def firewall(action, rule):
+    fault = Path("/run/fault")
+    if fault.exists() and rule[0] == "FORWARD":
+        if action == "-I" and fault.read_text() == "kill":
+            os.kill(os.getpid(), 9)
+        if action == fault.read_text():
+            return 2'}
+admin install wlan0 eth0 "$PROFILE_UUID" "$faulty"
+touch /run/link
+printf %s -I >/run/fault
+if event up >"$HOME/rejected" 2>&1; then exit 1; fi
+[[ $(iptables -S) == "$baseline" && ! -e $state/ready ]]
+printf kill >/run/fault
+if event up >"$HOME/rejected" 2>&1; then exit 1; fi
+[[ $(iptables -S | grep -c "omaspot-$PROFILE_UUID") == 4 && -s $state/address && ! -e $state/ready ]]
+rm /run/link
+event down
+[[ $(iptables -S) == "$baseline" ]]
+echo 'Partial install and SIGKILL recovery passed'
+
+touch /run/link
+printf %s -D >/run/fault
+event up
+rm /run/link
+if event down >"$HOME/rejected" 2>&1; then exit 1; fi
+[[ $(iptables -S | grep -c "omaspot-$PROFILE_UUID") == 1 && -s $state/address && ! -e $state/ready ]]
+if admin remove >"$HOME/rejected" 2>&1; then exit 1; fi
+[[ -x $target ]]
+rm /run/fault
+event down
+[[ $(iptables -S) == "$baseline" ]]
+echo 'Deletion failure and retry passed'
+
+# Replace a previous approval, then remove all owned state.
+touch /run/link
+event up
+admin install wlan0 eth0 "$other" "$template"
+[[ $(iptables -S) == "$baseline" ]]
+event up
+[[ $(iptables -S) == "$baseline" ]]
+event up "$other"
+[[ $(iptables -S | grep -c "omaspot-$other") == 5 ]]
+admin remove
+admin remove
+[[ ! -e $target && ! -e $state && $(iptables -S) == "$baseline" ]]
+if admin install 'bad name' eth0 "$PROFILE_UUID" "$template" 2>/dev/null; then exit 1; fi
+if admin install wlan0 wlan0 "$PROFILE_UUID" "$template" 2>/dev/null; then exit 1; fi
+echo unrelated >"$target"
+if admin remove 2>/dev/null; then exit 1; fi
+[[ $(cat "$target") == unrelated ]]
+rm "$target"
+ln -s "$HOME/ready" "$target"
+if admin install wlan0 eth0 "$PROFILE_UUID" "$template" 2>/dev/null; then exit 1; fi
+echo 'Replacement, removal and unrelated-file protection passed'
