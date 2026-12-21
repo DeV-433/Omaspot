@@ -107,8 +107,8 @@ Panel {
   property real lastDeviceSeenMs: 0
   property var upstreamOptions: [{ value: "auto", label: strings.t("ui.auto.detect") }]
   property bool settingsLoaded: false
-  property bool qrReady: false
-  // Dark runs of the QR code, from Model.qrRuns.
+  readonly property bool qrReady: qrSize > 0
+  // Flat x, y, width triples from Model.parseAsciiQr.
   property var qrRuns: []
   property int qrSize: 0
   property bool passwordVisible: false
@@ -430,7 +430,6 @@ Panel {
         if (previous === "starting") showError(strings.t("error.activation"))
       }
       saveState()
-      qrReady = false
       qrFailed = false
       qrRuns = []
       qrSize = 0
@@ -553,7 +552,6 @@ Panel {
     var result = Model.parseAsciiQr(raw)
     qrRuns = result.runs
     qrSize = result.size
-    qrReady = qrSize > 0
     qrFailed = !qrReady
   }
 
@@ -987,7 +985,7 @@ Panel {
     id: qrRepaintTimer
     interval: 300
     repeat: true
-    running: root.opened && root.hotspotActive && root.qrReady && !qrPaint.paintedOk
+    running: qrPaint.drawable && !qrPaint.paintedOk
     onTriggered: qrPaint.requestPaint()
   }
   Timer {
@@ -1171,7 +1169,7 @@ Panel {
           ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45)
           : root.hairline
         border.width: Math.max(1, Style.space(1))
-        Behavior on border.color { ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on border.color { enabled: root.opened; ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
         Rectangle {
           id: qrTile
@@ -1184,12 +1182,12 @@ Panel {
           color: root.hotspotActive && root.qrReady
             ? "white"
             : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
-          Behavior on color { ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+          Behavior on color { enabled: root.opened; ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
           Rectangle {
             id: qrCanvas
             anchors.centerIn: parent
-            property int moduleSize: root.qrReady && root.qrSize > 0
+            property int moduleSize: root.qrReady
               ? Math.max(1, Math.floor((qrTile.width - Style.space(16)) / root.qrSize)) : 0
             width: root.qrSize * moduleSize
             height: width
@@ -1197,8 +1195,8 @@ Panel {
             visible: root.hotspotActive && root.qrReady
             opacity: visible ? 1 : 0
             scale: visible ? 1 : 0.97
-            Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-            Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            Behavior on scale { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
             // One Canvas paints every run instead of one Rectangle item per
             // run (a few hundred scene-graph items and bindings, always live
@@ -1208,34 +1206,34 @@ Panel {
               id: qrPaint
               anchors.fill: parent
               property int moduleSize: qrCanvas.moduleSize
-              // Retry painting until the canvas has actually drawn runs.
+              readonly property bool drawable: root.opened && visible && available && moduleSize > 0
               property bool paintedOk: false
-              onPaint: {
+
+              // Multiple size and content signals can arrive in one layout pass.
+              function invalidate() {
                 paintedOk = false
-                var ctx = getContext("2d")
-                ctx.clearRect(0, 0, width, height)
-                if (moduleSize <= 0) return
-                ctx.fillStyle = "#111111"
-                var runs = root.qrRuns
-                for (var i = 0; i < runs.length; i++)
-                  ctx.fillRect(runs[i].x * moduleSize, runs[i].y * moduleSize,
-                               runs[i].w * moduleSize, moduleSize)
-                paintedOk = runs.length > 0
+                if (drawable) Qt.callLater(paintIfNeeded)
               }
-              onModuleSizeChanged: requestPaint()
-              onWidthChanged: requestPaint()
-              onHeightChanged: requestPaint()
-              onVisibleChanged: if (visible) requestPaint()
-              Component.onCompleted: requestPaint()
+              function paintIfNeeded() {
+                if (drawable && !paintedOk) requestPaint()
+              }
+              onDrawableChanged: invalidate()
+              onModuleSizeChanged: invalidate()
               Connections {
                 target: root
-                function onQrRunsChanged() { qrPaint.requestPaint() }
-                // Repaint on open, deferred a frame so the window/layout
-                // has settled: paints requested while the flyout was
-                // closed may have run with no size, or never run at all.
-                function onOpenedChanged() {
-                  if (root.opened) Qt.callLater(function() { qrPaint.requestPaint() })
-                }
+                function onQrRunsChanged() { qrPaint.invalidate() }
+              }
+              onPaint: {
+                if (!drawable) return
+                var ctx = getContext("2d")
+                if (!ctx) return
+                ctx.clearRect(0, 0, width, height)
+                ctx.fillStyle = "#111111"
+                var runs = root.qrRuns
+                var unit = moduleSize
+                for (var i = 0; i < runs.length; i += 3)
+                  ctx.fillRect(runs[i] * unit, runs[i + 1] * unit, runs[i + 2] * unit, unit)
+                paintedOk = runs.length > 0
               }
             }
           }
@@ -1252,7 +1250,7 @@ Panel {
               opacity: root.busy || root.hotspotActive ? 0.55 : 0.22
               font.family: Style.font.family
               font.pixelSize: Style.font.display * 1.6
-              Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+              Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
               // Breathes while the AP is coming up (or its code is still
               // drawing), like the bar mark's busy spot; still when off.
               SequentialAnimation on scale {
@@ -1368,8 +1366,8 @@ Panel {
         // Entrance only: confirms the failure without jumping into place.
         opacity: visible ? 1 : 0
         scale: visible ? 1 : 0.98
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on scale { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
         Rectangle {
           id: errorStripe
@@ -1465,7 +1463,7 @@ Panel {
         spacing: Style.space(6)
         visible: root.hotspotActive
         opacity: visible ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
         Row {
           spacing: Style.space(8)
@@ -1500,7 +1498,7 @@ Panel {
             Connections {
               target: root
               function onConnectedCountChanged() {
-                if (countBadge.visible && !badgePop.running && Style.duration(1000) > 0) badgePop.start()
+                if (root.opened && countBadge.visible && !badgePop.running && Style.duration(1000) > 0) badgePop.start()
               }
             }
             Text {
@@ -1518,7 +1516,7 @@ Panel {
 
         Text {
           width: parent.width
-          visible: root.connectedDevices.length === 0
+          visible: root.connectedCount === 0
           textFormat: Text.PlainText
           text: !root.scanAvailable ? strings.t("devices.scanning")
             : root.idleShutdown === "off" ? strings.t("devices.waiting")
@@ -1531,7 +1529,8 @@ Panel {
         }
 
         ListView {
-          visible: root.connectedDevices.length > 0
+          id: deviceList
+          visible: root.connectedCount > 0
           width: parent.width
           height: Math.min(contentHeight, Style.space(132))
           spacing: Style.space(2)
@@ -1553,7 +1552,8 @@ Panel {
 
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-          model: root.connectedDevices
+          // Brief polls update the bar count without building hidden rows.
+          model: root.opened ? root.connectedDevices : null
 
           delegate: Rectangle {
             required property var modelData
@@ -1643,7 +1643,7 @@ Panel {
 
       Dropdown {
         opacity: root.settingsOpacity
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         id: upstreamDropdown
         enabled: root.opened && root.settingsEditable
         width: parent.width
@@ -1657,7 +1657,7 @@ Panel {
       // Label column at a fixed width so the two segmented rows line up.
       Row {
         opacity: root.settingsOpacity
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
         spacing: Style.space(10)
         Text {
@@ -1701,7 +1701,7 @@ Panel {
 
       Row {
         opacity: root.settingsOpacity
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
         spacing: Style.space(10)
         Text {
@@ -1750,7 +1750,7 @@ Panel {
           readOnly: true
           visible: root.channelMode === "manual"
           opacity: visible ? 1 : 0
-          Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+          Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
           width: Style.space(70)
           text: root.channel
           placeholderText: root.band === "5" ? "149" : "1"
@@ -1775,7 +1775,7 @@ Panel {
 
       Row {
         opacity: root.settingsOpacity
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
         spacing: Style.space(10)
         Text {
@@ -1827,7 +1827,7 @@ Panel {
 
       Row {
         opacity: root.settingsOpacity
-        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.opened; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
         width: parent.width
         spacing: Style.space(10)
         Column {

@@ -200,7 +200,10 @@ A missing or incomplete station scan resets the idle grace period.
 
 The interface includes English, Hindi and Arabic. Run `node tests/catalog.cjs`
 to check the translations and animation settings, and `bash tests/widget.sh`
-on Omarchy to exercise the widget in an isolated preview. Run
+on Omarchy to exercise the widget in an isolated preview. With `qrencode`
+installed, `bash tests/render.sh` verifies offscreen QR painting, reopening
+and device rows. It also decodes the painted tile when ImageMagick and
+ZBar are available. Run
 `bash tests/language.sh` to verify live language switching and RTL mirroring.
 
 English strings live in `i18n/en.json`. Add a sibling catalog named for an

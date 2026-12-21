@@ -178,22 +178,20 @@ Rectangle {
         Item {
           Repeater {
             model: 3
-            Shape {
+            // Match the round-capped strokes without tessellating a new path
+            // on each frame. The original endpoints extend by half a stroke.
+            Rectangle {
               id: meter
               required property int index
               readonly property real peak: index === 1 ? 5.7 : 3.5
               property real level: index === 1 ? 5 : 1.5
-              anchors.fill: parent
-              preferredRendererType: Shape.CurveRenderer
-              ShapePath {
-                strokeColor: mark.signalColor
-                fillColor: "transparent"
-                strokeWidth: 3
-                capStyle: ShapePath.RoundCap
-                startX: 7 + meter.index * 5
-                startY: 12 - meter.level
-                PathLine { x: 7 + meter.index * 5; y: 12 + meter.level }
-              }
+              width: 3
+              height: level * 2 + width
+              radius: width / 2
+              x: 7 + index * 5 - radius
+              y: 12 - height / 2
+              color: mark.signalColor
+              antialiasing: true
               SequentialAnimation on level {
                 loops: Animation.Infinite
                 NumberAnimation { to: meter.peak; duration: Style.duration(135 + meter.index * 42); easing.type: Easing.OutCubic }
