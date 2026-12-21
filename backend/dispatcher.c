@@ -18,6 +18,7 @@
 #define ROOT "/etc/NetworkManager/dispatcher.d"
 #define PLUGIN "io.github.devanshu.omaspot"
 #define COUNT 5
+#define ACCEPT_RULE " -m comment --comment omaspot-%s -j ACCEPT"
 static uid_t uid;
 static char wifi[16], uplink[16], uuid[37];
 static char target[128], state[64];
@@ -25,9 +26,7 @@ static char target[128], state[64];
 static gboolean same(const char *a, const char *b) { return g_strcmp0(a, b) == 0; }
 static char *read_file(const char *path) {
     char *s = NULL;
-    if (!g_file_get_contents(path, &s, NULL, NULL))
-        return NULL;
-    return g_strchomp(s);
+    return g_file_get_contents(path, &s, NULL, NULL) ? g_strchomp(s) : NULL;
 }
 static gboolean drop(const char *path) { return unlink(path) == 0 || errno == ENOENT; }
 static gboolean publish(const char *path, const char *value) {
@@ -271,18 +270,14 @@ static char **rules(const char *address) {
     if (!inet_ntop(AF_INET, &addr, net, sizeof net))
         return NULL;
     char **v = g_new0(char *, COUNT + 1);
-    v[0] = g_strdup_printf(
-        "INPUT -i %s -p udp --sport 68 --dport 67 -s 0.0.0.0/32 -d 255.255.255.255/32", wifi);
-    v[1] = g_strdup_printf("INPUT -i %s -p udp --sport 68 --dport 67 -s %s/24", wifi, net);
+    v[0] = g_strdup_printf("INPUT -i %s -p udp --sport 68 --dport 67 -s 0.0.0.0/32 "
+                           "-d 255.255.255.255/32" ACCEPT_RULE, wifi, uuid);
+    v[1] = g_strdup_printf("INPUT -i %s -p udp --sport 68 --dport 67 -s %s/24" ACCEPT_RULE,
+                           wifi, net, uuid);
     for (int i = 2; i <= 3; i++)
-        v[i] = g_strdup_printf("INPUT -i %s -p %s --dport 53 -s %s/24 -d %s", wifi,
-                               i == 2 ? "udp" : "tcp", net, host);
-    v[4] = g_strdup_printf("FORWARD -i %s -o %s -s %s/24", wifi, uplink, net);
-    for (int i = 0; i < COUNT; i++) {
-        char *base = v[i];
-        v[i] = g_strdup_printf("%s -m comment --comment omaspot-%s -j ACCEPT", base, uuid);
-        g_free(base);
-    }
+        v[i] = g_strdup_printf("INPUT -i %s -p %s --dport 53 -s %s/24 -d %s" ACCEPT_RULE,
+                               wifi, i == 2 ? "udp" : "tcp", net, host, uuid);
+    v[4] = g_strdup_printf("FORWARD -i %s -o %s -s %s/24" ACCEPT_RULE, wifi, uplink, net, uuid);
     return v;
 }
 static int firewall(const char *action, const char *rule) {
@@ -328,10 +323,8 @@ static gboolean handle(const char *action) {
     if (same(action, "down") && access("address", F_OK) && errno == ENOENT)
         return drop("ready");
     g_autofree char *path = live();
-    if (!path) {
-        gboolean cleared = cleanup();
-        return same(action, "down") && cleared;
-    }
+    if (!path)
+        return cleanup() && same(action, "down");
     g_autofree char *address = subnet();
     g_auto(GStrv) v = rules(address);
     g_autofree char *record = g_strdup_printf("%s %s", uuid, path);
@@ -345,9 +338,9 @@ static gboolean handle(const char *action) {
     if (!cleanup() || !v || !publish("address", address))
         return FALSE;
     // Journal first so the next event can recover even after SIGKILL.
-    gboolean ok = batch("-I", v);
-    g_autofree char *again = ok ? live() : NULL, *now = again ? subnet() : NULL;
-    if (ok && same(path, again) && same(address, now) && publish("ready", record))
+    g_autofree char *again = batch("-I", v) ? live() : NULL;
+    g_autofree char *now = same(path, again) ? subnet() : NULL;
+    if (same(address, now) && publish("ready", record))
         return TRUE;
     cleanup();
     return FALSE;

@@ -579,14 +579,11 @@ remove_dispatcher() {
 cleanup_firewall() {
   # NM may return from "down" before the dispatcher finishes. Report
   # incomplete removal instead of claiming success with rules still live.
-  if [[ -e $DISPATCH_STATE/address ]]; then
-    local i
-    for i in {1..50}; do
-      [[ -e $DISPATCH_STATE/address ]] || break
-      sleep 0.1
-    done
-    [[ ! -e $DISPATCH_STATE/address ]] || return 1
-  fi
+  local remaining=50
+  while [[ -e $DISPATCH_STATE/address ]]; do
+    ((remaining-- > 0)) || return 1
+    sleep 0.1
+  done
   cleanup_legacy_rules
 }
 
@@ -642,11 +639,10 @@ stop_nm() {
         die "$(fmt_error "Could not stop the hotspot" "NetworkManager could not deactivate the hotspot. Check the connection and retry.")" ;;
     esac
   fi
-  local waited=0
-  while [ "$waited" -lt 40 ]; do
+  local waited
+  for ((waited = 0; waited < 40; waited++)); do
     find_active_ap >/dev/null 2>&1 || break
     sleep 0.25
-    waited=$((waited + 1))
   done
   if find_active_ap; then
     die "$(fmt_error "Hotspot is still active" "Try turning off the hotspot on $AP_IFACE again.")"
