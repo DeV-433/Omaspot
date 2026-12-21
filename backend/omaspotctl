@@ -93,17 +93,6 @@ valid_channel_for_band() {
   esac
 }
 
-# First line only, trimmed.
-read_state_line() {
-  local line=''
-  [ -f "$1" ] || return 0
-  IFS= read -r line <"$1" 2>/dev/null || true
-  line="${line%$'\r'}"
-  line="${line#"${line%%[![:space:]]*}"}"
-  line="${line%"${line##*[![:space:]]}"}"
-  printf '%s' "$line"
-}
-
 group_or_world_writable() {
   local mode
   mode="$(stat -c '%a' -- "$1" 2>/dev/null)" || return 1
@@ -223,17 +212,16 @@ valid_uuid() {
 }
 
 find_active_ap() {
-  AP_INFO=''
   AP_IFACE=''
   local device type state uuid devices
   devices="$(nmcli -t -f DEVICE,TYPE,STATE,CON-UUID device status 2>/dev/null)" || return 2
-  PROFILE_UUID="$(read_state_line "$PROFILE_FILE")"
+  PROFILE_UUID=''
+  [[ -f $PROFILE_FILE ]] && IFS= read -r PROFILE_UUID <"$PROFILE_FILE" || true
   valid_uuid "$PROFILE_UUID" || return 1
   while IFS=: read -r device type state uuid; do
     [[ $type == wifi && $uuid == "$PROFILE_UUID" ]] || continue
     valid_iface "$device" || continue
     AP_IFACE="$device"
-    AP_INFO="$(iw dev "$device" info 2>/dev/null || true)"
     return 0
   done <<<"$devices"
   return 1
@@ -244,7 +232,7 @@ find_active_ap() {
 ap_channel() {
   command -v iw >/dev/null 2>&1 || return 0
   local info line word channel freq _rest
-  info="${AP_INFO:-$(iw dev "$1" info 2>/dev/null || true)}"
+  info="$(iw dev "$1" info 2>/dev/null)" || return 0
   while IFS= read -r line; do
     read -r word channel freq _rest <<<"$line"
     [ "$word" = channel ] || continue
@@ -652,16 +640,23 @@ clients() {
     valid_mac "$mac" || return 1
     associated["${mac,,}"]=1
   done <<<"$stations"
-  # Only the panel requests a confirmed scan. Preserve plain clients output.
-  if [[ ${1:-} == --snapshot ]]; then
+  # The bar only needs station membership. Keep the same validated snapshot
+  # format for idle shutdown, without neighbour or DNS lookups while closed.
+  if [[ ${1:-} == --snapshot || ${1:-} == --brief ]]; then
     printf 'stations=%s\n' "${#associated[@]}"
   fi
   [ "${#associated[@]}" -eq 0 ] && return 0
 
+  if [[ ${1:-} == --brief ]]; then
+    for key in "${!associated[@]}"; do
+      printf '%s\t*\t*\tconnected\n' "$key"
+    done
+    return 0
+  fi
+
   if command -v ip >/dev/null 2>&1; then
     while IFS= read -r neigh_line; do
-      # shellcheck disable=SC2206
-      neigh_words=($neigh_line)
+      read -r -a neigh_words <<<"$neigh_line"
       [ "${#neigh_words[@]}" -ge 3 ] || continue
       neigh_ip="${neigh_words[0]}"
       neigh_mac=''
@@ -672,6 +667,7 @@ clients() {
         fi
       done
       valid_mac "${neigh_mac:-}" || continue
+      [[ -n ${associated[${neigh_mac,,}]:-} ]] || continue
       valid_ipv4 "$neigh_ip" || continue
       neigh["${neigh_mac,,}"]="$neigh_ip"
     done < <(ip neigh show dev "$iface" 2>/dev/null)
@@ -685,11 +681,16 @@ clients() {
   fi
 
   local -a ordered=()
-  mapfile -t ordered < <(printf '%s\n' "${!associated[@]}" | sort)
+  if (( ${#associated[@]} == 1 )); then
+    ordered=("${!associated[@]}")
+  else
+    mapfile -t ordered < <(printf '%s\n' "${!associated[@]}" | sort)
+  fi
   for key in "${ordered[@]}"; do
     host='*'
-    if [ -n "$gw" ] && [ "${neigh[$key]:-*}" != '*' ] && command -v dig >/dev/null 2>&1; then
-      dns_out="$(timeout 3 dig @"$gw" -x "${neigh[$key]}" +short +time=1 +tries=1 2>/dev/null | head -n 1)"
+    if [ -n "$gw" ] && [ "${neigh[$key]:-*}" != '*' ]; then
+      dns_out="$(timeout 3 dig @"$gw" -x "${neigh[$key]}" +short +time=1 +tries=1 2>/dev/null)"
+      dns_out="${dns_out%%$'\n'*}"
       dns_out="${dns_out%.}"
       host="$(clean_hostname "$dns_out" || true)"
       [ -n "$host" ] || host='*'
@@ -738,6 +739,13 @@ bindings_available() {
 doctor() {
   local spec cmd package level install present
   local -a specs=("${DEP_SPECS[@]}")
+  if [[ ${1:-} == --dnsmasq ]]; then
+    # Only the device-list hint is needed on panel open.
+    present=missing
+    command -v dnsmasq >/dev/null 2>&1 && present=ok
+    printf '%s\tdnsmasq\tdnsmasq\tblocking\n' "$present"
+    return 0
+  fi
   if command -v ufw >/dev/null 2>&1; then
     specs+=('pkexec|polkit|blocking|' 'iptables|iptables|blocking|')
   fi
@@ -785,11 +793,13 @@ case "$command_name" in
   generate-key) python3 -c 'import secrets; print(secrets.token_urlsafe(15))' ;;
   interfaces) interfaces ;;
   status) status ;;
-  doctor) [ "$#" -eq 0 ] || die "doctor expects no arguments"; doctor ;;
+  doctor)
+    [[ $# == 0 || ( $# == 1 && $1 == --dnsmasq ) ]] || die "doctor expects [--dnsmasq]"
+    doctor "$@" ;;
   start) [ "$#" -eq 5 ] || die "start expects wifi, upstream, band, channel mode, channel"; start_nm "$@" ;;
   stop) [ "$#" -eq 1 ] || die "stop expects a Wi-Fi interface"; stop_nm "$1" ;;
   clients)
-    [[ $# == 0 || ( $# == 1 && $1 == --snapshot ) ]] || die "clients expects [--snapshot]"
+    [[ $# == 0 || ( $# == 1 && ( $1 == --snapshot || $1 == --brief ) ) ]] || die "clients expects [--snapshot|--brief]"
     clients "$@" ;;
   qr) qr ;;
   *) die "Unknown command: $command_name" ;;

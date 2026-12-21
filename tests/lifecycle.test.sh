@@ -57,6 +57,8 @@ for cmd in nmcli ip iw python3 pkexec dnsmasq ufw iptables omarchy-shell journal
 done
 start() { "$ctl" start auto auto 2.4 auto 0 <<< $'Demo\ntest-pass'; }
 [[ $("$ctl" interfaces) == $'eth0\tethernet\tconnected' ]]
+[[ $("$ctl" doctor --dnsmasq) == $'ok\tdnsmasq\tdnsmasq\tblocking' ]]
+if grep -q '^python3 ' "$tmp/calls"; then exit 1; fi
 missing=1 "$ctl" doctor >"$tmp/doctor"
 grep -q $'missing\tgi.NM\tpython-gobject' "$tmp/doctor"
 if missing=1 start 2>"$tmp/err"; then exit 1; fi
@@ -116,6 +118,7 @@ if deny_cleanup=1 "$ctl" stop auto 2>"$tmp/err"; then exit 1; fi
 # Detect missing iw regardless of software installed on the test host.
 mkdir "$tmp/limited"
 ln -s /bin/bash "$tmp/limited/bash"
+[[ $(PATH="$tmp/limited" "$ctl" doctor --dnsmasq) == $'missing\tdnsmasq\tdnsmasq\tblocking' ]]
 PATH="$tmp/limited" "$ctl" doctor >"$tmp/doctor"
 grep -q $'missing\tiw\tiw\tblocking' "$tmp/doctor"
 echo 'Lifecycle checks passed'
