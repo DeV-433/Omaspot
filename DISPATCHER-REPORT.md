@@ -99,7 +99,7 @@ libnm directly and batches both insertion and deletion with
 `iptables-restore --noflush`. Failed deletion falls back to exact individual
 operations. The speedup includes these implementation changes.
 
-Three paired runs on x86_64 measured 20 events per scenario after one
+For the original C version at `7fa8b34`, three paired runs on x86_64 measured 20 events per scenario after one
 warmup, then repeated separately for memory. The table gives the median
 of the three medians, Python followed by C. CPU includes command children.
 Peak PSS samples only the dispatcher via /proc at approximately 0.2 ms
@@ -126,6 +126,20 @@ Five production builds including pkg-config took 294–312 ms with a
 295 ms median. The stripped ELF was 26,752 bytes before approval data.
 Maximum child RSS during compilation was about 87 MiB. Installation and
 Polkit time are separate.
+
+### Follow-up optimization
+
+The dispatcher now reads IPv4 addresses with `getifaddrs` and checks all
+five existing rules in one restore operation. It rejects multiple IPv4
+addresses, including aliases, and skips live queries on repeated down
+events once the journal is gone.
+
+In a separate single-CPU test, 60 pairs alternated the original and updated
+C binaries in one private network namespace. With a simulated AP and real
+packet filters, median activation went from 7.45 to 5.95 ms and reapply
+from 8.72 to 4.53 ms. Both improved in all 60 pairs. Teardown improved
+in 39 pairs and was more variable. Separate sequential runs varied with
+host load, so compare measurements within the same test.
 
 ## Limitations
 
@@ -157,8 +171,9 @@ Run `bash tests/lifecycle.test.sh` for mocked authorization and
 isolated integration test. Run `SANITIZE=1 bash tests/firewall.test.sh`
 for AddressSanitizer and UBSan. Both passed. The fixture simulates partial
 insertion failures by writing individual rules. Production uses one batch.
-Run `bash tests/compare-dispatchers.sh` with the baseline commit available
-locally to reproduce the comparison and legacy migration. These tests do not require installing the helper
+Run `bash tests/compare-dispatchers.sh` with both baseline commits
+(`b0b9ce1` and `7fa8b34`) available locally for sequential benchmarks and
+legacy migration. These tests do not require installing the helper
 on the host.
 
 Before rolling back to `4827659`, stop the hotspot and choose **Remove

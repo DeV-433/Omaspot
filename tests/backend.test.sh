@@ -93,9 +93,7 @@ classify_failure "failed to add the hotspot profile: invalid settings" "Start fa
 [[ $FAIL_TITLE == *"create the hotspot profile" ]]
 classify_failure "failed to add the hotspot profile: Not authorized" "Start failed"
 [[ $FAIL_TITLE == *"denied hotspot access" ]]
-classify_failure "firewall: ufw rule failed (exit 126)" "Start failed"
-[[ $FAIL_TITLE == *"authorization was declined" ]]
-classify_failure "firewall: ufw rule failed (exit 1)" "Start failed"
+classify_failure "firewall: dispatcher did not confirm this activation" "Start failed"
 [[ $FAIL_TITLE == *"apply hotspot firewall rules" ]]
 classify_failure "Connection activation failed: invalid channel for access-point" "Start failed"
 [[ $FAIL_HINT == *"Channel to Auto"* ]]

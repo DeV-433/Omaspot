@@ -105,7 +105,8 @@ key, channel or band. A changed interface pair, profile UUID or helper
 requires setup again. Changing the pair or UUID reuses the existing binary.
 Changes to the C source or setup script trigger a new build and approval.
 A build failure leaves the existing installation in place.
-The dispatcher expects NetworkManager's automatic 10.42.x.0/24 subnet.
+The dispatcher expects one IPv4 address on the hotspot adapter in
+NetworkManager's automatic 10.42.x.0/24 range.
 If NetworkManager disappears without a down event,
 rules may remain until a later event on the same adapter, removal or reboot.
 
@@ -168,7 +169,7 @@ bash tests/backend.test.sh
 bash tests/lifecycle.test.sh
 python3 tests/profile.test.py   # offline, requires libnm and PyGObject
 SANITIZE=1 bash tests/firewall.test.sh  # ASan and UBSan
-bash tests/compare-dispatchers.sh       # requires local commit b0b9ce1 and sudo -n
+bash tests/compare-dispatchers.sh       # requires b0b9ce1, 7fa8b34 and sudo -n
 bash tests/firewall.test.sh     # isolated namespaces, requires sudo -n, dbus-daemon and nm-dispatcher
 bash tests/polling.sh           # Omarchy session, isolated Quickshell and simulated AP
 ```

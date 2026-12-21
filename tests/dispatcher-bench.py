@@ -12,7 +12,7 @@ assert os.getpid() != 1 and Path("/run/test/dispatcher.log").exists()
 link = Path("/run/link")
 state = Path("/run/omaspot-65534")
 env = dict(os.environ, CONNECTION_UUID=uuid)
-events = ["unrelated", "absent"] if mode == "real" else ["up", "down"]
+events = ["unrelated", "absent"] if mode == "real" else ["up", "reapply", "down"]
 
 
 def run(name, memory):
@@ -21,7 +21,7 @@ def run(name, memory):
     elif name == "down":
         link.unlink()
     iface = "other0" if name == "unrelated" else "wlan0"
-    action = "down" if name == "down" else "up"
+    action = name if mode != "real" else "up"
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.monotonic_ns()
     p = subprocess.Popen([target, iface, action], env=env, stderr=subprocess.DEVNULL)
@@ -41,7 +41,7 @@ def run(name, memory):
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime) * 1000
     assert rc == (1 if name == "absent" else 0), (name, rc)
-    assert (state / "ready").exists() == (name == "up")
+    assert (state / "ready").exists() == (name in ("up", "reapply"))
     return elapsed, cpu, peak / 1024
 
 

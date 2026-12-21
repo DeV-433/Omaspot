@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# Omaspot's backend adapter.
-#
-# This speaks to NetworkManager over nmcli: Omaspot owns one user-owned AP profile
-# ("Omaspot hotspot", mode=ap, ipv4.method=shared) and starts/stops it like
-# any other connection. NetworkManager itself runs hostapd + dnsmasq, does
-# the NAT, and owns the AP interface lifecycle, so there is no holder
-# process, no state in world-writable /tmp, and no orphan cleanup: the AP
-# survives shell reloads untouched and deactivates cleanly at logout
-# (the profile is owned by this user, not the system).
-#
-# The Panel-facing protocol is unchanged from the create_ap backend on
-# main, so Panel.qml needed only the start-exit handling to learn that a
-# successful `start` now returns while the hotspot stays up:
+# NetworkManager owns the per-user AP profile, NAT and DHCP. The dispatcher
+# manages temporary UFW exceptions independently of the panel process.
+# Panel protocol
 #   status [--brief|--snapshot] appends a station scan while active.
 #              state <TAB> iface <TAB> pid <TAB> upstream <TAB> reason
 #              [<TAB> channel <TAB> freq]; on the poll that notices an
@@ -24,9 +14,6 @@
 #   stop       wifi-iface-or-auto
 #   clients    mac <TAB> ip <TAB> hostname <TAB> connected (connected only)
 #   qr         SSID and passphrase on stdin, ASCII QR on stdout.
-#
-# v2.0.0 final form: the create_ap backend (pre-2.0) lived on `main` up to
-# v1.7.10 and remains in git history if ever needed.
 set -u
 set -o pipefail
 
@@ -133,12 +120,9 @@ classify_failure() {
   FAIL_HINT="Open Omaspot and select Copy log for the NetworkManager error."
   # Match the cause before generic wrappers like "Failed to add connection".
   case "${text,,}" in
-    *"firewall: ufw rule failed (exit 126)"*|*"error executing command as another user"*)
-      FAIL_TITLE="Firewall authorization was declined"
-      FAIL_HINT="Start the hotspot again and approve the UFW rules for this connection." ;;
-    *"firewall: ufw rule failed"*)
+    *"firewall: dispatcher did not confirm"*)
       FAIL_TITLE="Could not apply hotspot firewall rules"
-      FAIL_HINT="Open Omaspot and select Copy log to see which UFW rule failed." ;;
+      FAIL_HINT="Check the NetworkManager dispatcher log and the Ethernet connection." ;;
     *"no module named 'gi'"*|*'no module named "gi"'*|*"python bindings are unavailable"*|*"cannot import name 'nm'"*)
       FAIL_TITLE="NetworkManager Python bindings are missing"
       FAIL_HINT="Install them with yay -S --needed python-gobject" ;;
@@ -403,9 +387,12 @@ start_nm() {
   [[ -n $source_type ]] || die "Could not verify internet source"
   need iw
   need dnsmasq
+  local firewall=0
   if command -v ufw >/dev/null 2>&1; then
+    firewall=1
     [[ $source_type == ethernet ]] || die "Firewall sharing requires Ethernet"
     need iptables
+    need iptables-restore
   fi
   need python3
   bindings_available || die "$(fmt_error "NetworkManager Python bindings are missing" "Install them with yay -S --needed python-gobject")"
@@ -435,11 +422,11 @@ start_nm() {
   chmod 0600 "$LOG_FILE" 2>/dev/null || true
   append_log "start: wifi=$wifi upstream(default route)=$default_upstream band=$band channel=$channel_arg width=$width"
 
-  cleanup_firewall || die "Could not remove previous hotspot firewall rules"
+  cleanup_legacy_rules || die "Could not remove previous hotspot firewall rules"
   local link profiles new_uuid
   link="$(iw dev "$wifi" link 2>/dev/null)" || die "Could not verify Wi-Fi adapter state"
   valid_uuid "$PROFILE_UUID" || PROFILE_UUID=''
-  if command -v ufw >/dev/null 2>&1; then
+  if (( firewall )); then
     configure_dispatcher "$wifi" "$default_upstream" "$consent"
   fi
   if valid_uuid "$PROFILE_UUID"; then
@@ -469,7 +456,7 @@ start_nm() {
   fi
 
   local out rc context old_ready=''
-  if [[ -f $DISPATCH_STATE/ready ]]; then
+  if (( firewall )) && [[ -f $DISPATCH_STATE/ready ]]; then
     old_ready="$(stat -c '%i:%y' "$DISPATCH_STATE/ready" 2>/dev/null || true)"
   fi
   out="$(nmcli -w 30 connection up uuid "$PROFILE_UUID" ifname "$wifi" 2>&1)"
@@ -491,7 +478,7 @@ start_nm() {
     nmcli -w 20 connection down uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1
     die "Internet source changed while activating the hotspot"
   fi
-  if ! wait_dispatcher "$wifi" "$old_ready"; then
+  if (( firewall )) && ! wait_dispatcher "$wifi" "$old_ready"; then
     nmcli -w 20 connection down uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1
     cleanup_firewall || append_log "firewall: rollback incomplete"
     fail_start "$password" "start: firewall rules failed" "Could not apply hotspot firewall rules"
@@ -501,9 +488,8 @@ start_nm() {
   return 0
 }
 
-# Use nonpersistent IPv4 rules. Each rule belongs to one activation and
-# can be removed by exact match without touching an administrator's rules.
-firewall_rule() {
+# Pre-dispatcher upgrades can leave a journal of individually authorized rules.
+legacy_rule() {
   local action="$1" index="$2" wifi="$3" upstream="$4" addr="$5" uuid="$6"
   local -a rule
   case "$index" in
@@ -522,15 +508,6 @@ firewall_rule() {
       "Omaspot: update temporary hotspot firewall rules" >/dev/null 2>&1 || true
   fi
   pkexec --user root "${cmd[@]}" >>"$LOG_FILE" 2>&1
-}
-
-# For new activations only setup and removal invoke Polkit. The authorized
-# installer receives a snapshot, never a path to load after approval.
-dispatcher_admin() {
-  local installer
-  installer="$(<"$BACKEND_DIR/dispatcher-install.py")" || return 1
-  [[ -n $installer ]] || return 1
-  pkexec --user root /usr/bin/python3 -I -c "$installer" "$@"
 }
 
 configure_dispatcher() {
@@ -559,7 +536,6 @@ configure_dispatcher() {
 }
 
 wait_dispatcher() {
-  command -v ufw >/dev/null 2>&1 || return 0
   local path record current i previous="$2"
   path="$(nmcli -g GENERAL.CON-PATH device show "$1")" || return 1
   [[ $path =~ ^/org/freedesktop/NetworkManager/ActiveConnection/[0-9]+$ ]] || return 1
@@ -580,14 +556,16 @@ remove_dispatcher() {
   if find_active_ap; then die "Stop the hotspot before removing firewall integration"
   elif [[ $? == 2 ]]; then die "NetworkManager is unavailable"; fi
   [[ -e $DISPATCHER ]] || return 0
-  dispatcher_admin remove || die "Could not remove firewall integration"
+  local installer
+  installer="$(<"$BACKEND_DIR/dispatcher-install.py")" && [[ -n $installer ]] || die "Missing dispatcher installer"
+  pkexec --user root /usr/bin/python3 -I -c "$installer" remove && [[ ! -e $DISPATCHER ]] ||
+    die "Could not remove firewall integration"
 }
 
-# Compatibility with rules recorded by earlier versions.
 cleanup_firewall() {
   # NM may return from "down" before the dispatcher finishes. Report
   # incomplete removal instead of claiming success with rules still live.
-  if [[ -e $DISPATCH_STATE/address && ${command_name:-} != start* ]]; then
+  if [[ -e $DISPATCH_STATE/address ]]; then
     local i
     for i in {1..50}; do
       [[ -e $DISPATCH_STATE/address ]] || break
@@ -595,6 +573,10 @@ cleanup_firewall() {
     done
     [[ ! -e $DISPATCH_STATE/address ]] || return 1
   fi
+  cleanup_legacy_rules
+}
+
+cleanup_legacy_rules() {
   [[ -f $FIREWALL_MARKER ]] || return 0
   local boot wifi upstream addr uuid index current rc
   read -r current </proc/sys/kernel/random/boot_id || return 1
@@ -604,12 +586,12 @@ cleanup_firewall() {
     valid_iface "$wifi" && valid_iface "$upstream" && valid_uuid "$uuid" &&
       valid_ipv4 "${addr%/*}" && [[ $addr == */24 && $index =~ ^[1-5]$ ]] || return 1
     rc=0
-    firewall_rule -D "$index" "$wifi" "$upstream" "$addr" "$uuid" || rc=$?
+    legacy_rule -D "$index" "$wifi" "$upstream" "$addr" "$uuid" || rc=$?
     if [[ $rc == 0 ]]; then continue; fi
     if [[ $rc == 126 || $rc == 127 ]]; then return 1; fi
     # A firewall reload may already have removed the rule.
     rc=0
-    firewall_rule -C "$index" "$wifi" "$upstream" "$addr" "$uuid" || rc=$?
+    legacy_rule -C "$index" "$wifi" "$upstream" "$addr" "$uuid" || rc=$?
     if [[ $rc != 1 ]]; then
       printf '%s %s %s %s %s %s\n' "$boot" "$wifi" "$upstream" "$addr" "$uuid" "$index" >>"$FIREWALL_MARKER.pending" || return 1
     fi
@@ -799,30 +781,12 @@ qr() {
   printf '%s' "$payload" | qrencode -t ASCII -m 2 -o -
 }
 
-# The packages a standard Omarchy installation may lack. NetworkManager is
-# part of Omarchy itself; dnsmasq does DHCP/DNS for shared (NAT) APs, and
-# python-gobject carries the NM typelib the profile helper needs.
-# Format: command|package|level|install command.
-DEP_SPECS=(
-  'nmcli|networkmanager|blocking|yay -S --needed networkmanager'
-  'dnsmasq|dnsmasq|blocking|yay -S --needed dnsmasq'
-  'ip|iproute2|blocking|yay -S --needed iproute2'
-  'iw|iw|blocking|yay -S --needed iw'
-  'flock|util-linux|blocking|yay -S --needed util-linux'
-  'python3|python|blocking|yay -S --needed python'
-)
-
-# Reports whether the hotspot backend is available and supplies its install
-# command when missing. Output:
-#   ok|missing <TAB> command <TAB> package <TAB> blocking
-#   install <TAB> yay -S --needed ...
 bindings_available() {
   python3 -c 'import gi; gi.require_version("NM", "1.0"); from gi.repository import GLib, NM' >/dev/null 2>&1
 }
 
 doctor() {
-  local spec cmd package level install present
-  local -a specs=("${DEP_SPECS[@]}")
+  local spec cmd package present
   if [[ ${1:-} == --dnsmasq ]]; then
     [[ ! -f $DISPATCHER ]] || printf 'dispatcher\tinstalled\n'
     present=missing
@@ -830,20 +794,20 @@ doctor() {
     printf '%s\tdnsmasq\tdnsmasq\tblocking\n' "$present"
     return 0
   fi
+  local -a absent=() specs=(nmcli:networkmanager dnsmasq:dnsmasq ip:iproute2 iw:iw flock:util-linux python3:python)
   if command -v ufw >/dev/null 2>&1; then
-    specs+=('pkexec|polkit|blocking|' 'iptables|iptables|blocking|')
+    specs+=(pkexec:polkit iptables:iptables iptables-restore:iptables)
   fi
-  local -a absent=()
 
   for spec in "${specs[@]}"; do
-    IFS='|' read -r cmd package level install <<<"$spec"
+    IFS=: read -r cmd package <<<"$spec"
     if command -v "$cmd" >/dev/null 2>&1; then
       present=ok
     else
       present=missing
-      [ "$level" = blocking ] && absent+=("$package")
+      [[ " ${absent[*]} " == *" $package "* ]] || absent+=("$package")
     fi
-    printf '%s\t%s\t%s\t%s\n' "$present" "$cmd" "$package" "$level"
+    printf '%s\t%s\t%s\tblocking\n' "$present" "$cmd" "$package"
   done
 
   if bindings_available; then
@@ -853,11 +817,7 @@ doctor() {
     absent+=(python-gobject)
   fi
   if [ "${#absent[@]}" -gt 0 ]; then
-    printf 'install\tyay -S --needed'
-    for package in "${absent[@]}"; do
-      printf ' %s' "$package"
-    done
-    printf '\n'
+    printf 'install\tyay -S --needed %s\n' "${absent[*]}"
   fi
   return 0
 }

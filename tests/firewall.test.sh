@@ -122,6 +122,11 @@ before=$(stat -c '%i %y' "$state/address")
 event up
 event reapply
 [[ $(stat -c '%i %y' "$state/address") == "$before" ]]
+[[ $(iptables -nvxL INPUT | awk '/omaspot-/ {n+=$1} END {print n}') == 3 ]]
+# A missing final rule must fail the entire batch check.
+iptables -D FORWARD -i wlan0 -o eth0 -s 10.42.0.0/24 -m comment --comment "omaspot-$PROFILE_UUID" -j ACCEPT
+event reapply
+[[ $(iptables -S | grep -c "omaspot-$PROFILE_UUID") == 5 ]]
 iptables -D INPUT -i wlan0 -p tcp --dport 53 -s 10.42.0.0/24 -d 10.42.0.1 -m comment --comment "omaspot-$PROFILE_UUID" -j ACCEPT
 event reapply
 event down
@@ -136,26 +141,6 @@ rm /run/link
 event down
 [[ $(iptables -S) == "$baseline" && ! -e $state/address ]]
 echo 'Normal, duplicate, stale, batch fallback and reapply events passed'
-# Measure the installed process, excluding the private D-Bus test sender.
-python3 - "$target" "$PROFILE_UUID" <<'PY'
-import os, statistics, subprocess, sys, time
-target, uuid = sys.argv[1:]
-samples = {"unrelated": [], "up": [], "down": []}
-for _ in range(5):
-    for name in samples:
-        if name == "up":
-            open("/run/link", "w").close()
-        elif name == "down":
-            os.unlink("/run/link")
-        args = ["other0", "up"] if name == "unrelated" else ["wlan0", name]
-        start = time.monotonic()
-        subprocess.run([target, *args], check=True, env=dict(os.environ, CONNECTION_UUID=uuid))
-        samples[name].append((time.monotonic()-start)*1000)
-for name, durations in samples.items():
-    print(name, round(statistics.median(durations), 1), "ms median")
-PY
-[[ $(iptables -S) == "$baseline" ]]
-
 other=22222222-2222-4222-8222-222222222222
 touch /run/link
 event up "$other"
@@ -173,6 +158,18 @@ ip route add default via 192.0.2.254 dev eth0
 ip addr add 10.42.1.1/24 dev wlan0
 if event up >"$HOME/rejected" 2>&1; then exit 1; fi
 ip addr del 10.42.1.1/24 dev wlan0
+ip addr add 10.42.1.1/24 dev wlan0 label wlan0:alias
+if event up >"$HOME/rejected" 2>&1; then echo "Accepted ambiguous labeled address"; exit 1; fi
+ip addr del 10.42.1.1/24 dev wlan0
+ip addr del 10.42.0.1/24 dev wlan0
+for address in 10.42.0.1/25 10.43.0.1/24; do
+  ip addr add "$address" dev wlan0
+  if event up >"$HOME/rejected" 2>&1; then exit 1; fi
+  ip addr del "$address" dev wlan0
+done
+ip addr add 10.42.0.1/24 dev wlan0
+echo stale >"$state/ready"
+event down
 [[ $(iptables -S) == "$baseline" ]]
 echo 'Identity, radio mode, permission, route and address checks passed'
 
@@ -229,6 +226,10 @@ event up "$other" wlan1
 mv "$plugins" "$plugins.offline"
 event up "$other" wlan1
 [[ ! -e $state/missing && -x $target ]]
+ln -s "$HOME/bin" "$plugins"
+event up "$other" wlan1
+[[ ! -e $state/missing && -x $target ]]
+rm "$plugins"
 mv "$plugins.offline" "$plugins"
 echo 'Disable, temporary moves, missing parent and symlink safety passed'
 

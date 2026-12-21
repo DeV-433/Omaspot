@@ -162,9 +162,17 @@ if path_id=41 approve wlan1/eth0 >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
 [[ ! -e $tmp/active && ! -e $tmp/ready ]]
 grep -q 'did not confirm' "$tmp/report"
 echo "$uuid /org/freedesktop/NetworkManager/ActiveConnection/42" >"$tmp/ready"
+touch "$tmp/address"
 if skip_ready=1 start >"$tmp/report" 2>"$tmp/err"; then exit 1; fi
 grep -q 'did not confirm' "$tmp/report"
+grep -q 'rollback incomplete' "$tmp/report"
+rm "$tmp/address"
 [[ ! -e $tmp/active ]]
+mv "$tmp/backend/dispatcher-install.py" "$tmp/installer"
+touch "$tmp/backend/dispatcher-install.py"
+if "$ctl" remove-dispatcher 2>"$tmp/err"; then exit 1; fi
+[[ -x $tmp/dispatcher ]]
+mv "$tmp/installer" "$tmp/backend/dispatcher-install.py"
 "$ctl" remove-dispatcher
 [[ ! -e $tmp/dispatcher ]]
 approve wlan1/eth0
@@ -182,4 +190,8 @@ ln -s /bin/bash "$tmp/limited/bash"
 [[ $(PATH="$tmp/limited" "$ctl" doctor --dnsmasq) == $'missing\tdnsmasq\tdnsmasq\tblocking' ]]
 PATH="$tmp/limited" "$ctl" doctor >"$tmp/doctor"
 grep -q $'missing\tiw\tiw\tblocking' "$tmp/doctor"
+ln -s "$tmp/mock" "$tmp/limited/ufw"
+PATH="$tmp/limited" "$ctl" doctor >"$tmp/doctor"
+grep -q $'missing\tiptables-restore\tiptables\tblocking' "$tmp/doctor"
+[[ $(grep '^install' "$tmp/doctor" | grep -ow iptables | wc -l) == 1 ]]
 echo 'Lifecycle checks passed'

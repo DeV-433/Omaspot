@@ -4,7 +4,10 @@
 #include <NetworkManager.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <linux/openat2.h>
 #include <pwd.h>
+#include <sys/syscall.h>
 #include <stdio.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -95,20 +98,12 @@ static gboolean missing(void) {
     if (!pw || !g_path_is_absolute(pw->pw_dir))
         return FALSE;
     g_autofree char *parent = g_build_filename(pw->pw_dir, ".config", "omarchy", "plugins", NULL);
-    g_auto(GStrv) parts = g_strsplit(parent, "/", -1);
-    int flags = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-    int fd = open("/", flags);
+    // Only a missing leaf counts. Refuse symlinks anywhere in the parent path.
+    struct open_how how = {.flags = O_PATH | O_DIRECTORY | O_CLOEXEC,
+                           .resolve = RESOLVE_NO_SYMLINKS};
+    int fd = syscall(SYS_openat2, AT_FDCWD, parent, &how, sizeof how);
     if (fd < 0)
         return FALSE;
-    for (char **p = parts; *p; p++) {
-        if (!**p)
-            continue;
-        int next = openat(fd, *p, flags);
-        close(fd);
-        if (next < 0)
-            return FALSE;
-        fd = next;
-    }
     struct stat st;
     gboolean absent = fstatat(fd, PLUGIN, &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
     close(fd);
@@ -187,20 +182,33 @@ static int command(const char *cmd, const char *input, char **output) {
         return 2;
     return g_subprocess_get_exit_status(child);
 }
+typedef struct ifaddrs InterfaceAddress;
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(InterfaceAddress, freeifaddrs)
+
 static char *subnet(void) {
-    g_autofree char *route = NULL, *rows = NULL;
+    g_autofree char *route = NULL;
     if (command("/usr/bin/ip -4 route get 1.1.1.1", NULL, &route))
         return NULL;
     g_autofree char *expected = g_strdup_printf(" dev %s ", uplink);
     if (!strstr(route, expected))
         return NULL;
-    g_autofree char *cmd = g_strdup_printf("/usr/bin/ip -4 -o addr show dev %s scope global", wifi);
-    if (command(cmd, NULL, &rows) || strchr(g_strchomp(rows), '\n'))
+    // Query the kernel directly. Fail closed on ambiguous addresses or masks.
+    g_autoptr(InterfaceAddress) interfaces = NULL;
+    if (getifaddrs(&interfaces))
         return NULL;
-    char address[32] = {0};
-    if (sscanf(rows, "%*s %*s inet %31s", address) != 1)
-        return NULL;
-    return g_strdup(address);
+    char host[INET_ADDRSTRLEN] = {0};
+    for (InterfaceAddress *it = interfaces; it; it = it->ifa_next) {
+        // getifaddrs reports IPv4 labels as "interface:alias".
+        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET ||
+            strcspn(it->ifa_name, ":") != strlen(wifi) || !g_str_has_prefix(it->ifa_name, wifi))
+            continue;
+        const struct sockaddr_in *addr = (const struct sockaddr_in *)it->ifa_addr;
+        const struct sockaddr_in *mask = (const struct sockaddr_in *)it->ifa_netmask;
+        if (*host || !mask || mask->sin_addr.s_addr != htonl(0xffffff00) ||
+            !inet_ntop(AF_INET, &addr->sin_addr, host, sizeof host))
+            return NULL;
+    }
+    return *host ? g_strconcat(host, "/24", NULL) : NULL;
 }
 
 static char **rules(const char *address) {
@@ -268,6 +276,9 @@ static gboolean retire(void) {
 }
 
 static gboolean handle(const char *action) {
+    // Repeated down events need no D-Bus query once the journal is gone.
+    if (same(action, "down") && access("address", F_OK) && errno == ENOENT)
+        return drop("ready");
     g_autofree char *path = live();
     g_autofree char *address = path ? subnet() : NULL;
     g_auto(GStrv) v = rules(address);
@@ -276,12 +287,9 @@ static gboolean handle(const char *action) {
     gboolean current = v && same(record, ready) && same(saved, address);
     if (same(action, "down"))
         return current || cleanup();
-    if (current) {
-        for (int i = 0; i < COUNT && current; i++)
-            current = firewall("-C", v[i]) == 0;
-        if (current && (same(action, "reapply") || publish("ready", record)))
-            return TRUE;
-    }
+    // Check the exact rules together. A restore dry run alone misses absent rules.
+    if (current && batch("-C", v) && (same(action, "reapply") || publish("ready", record)))
+        return TRUE;
     if (!cleanup() || !v || !publish("address", address))
         return FALSE;
     // Journal first so the next event can recover even after SIGKILL.
