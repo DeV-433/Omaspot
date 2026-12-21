@@ -123,6 +123,8 @@ Panel {
   property bool namesNeedDnsmasq: false
   property bool integrationInstalled: false
   property string approvalPair: ""
+  readonly property string setupTitle: integrationInstalled
+    ? strings.t("integration.renewTitle") : strings.t("integration.setupTitle")
   property bool confirmRemoval: false
   readonly property bool confirming: approvalPair !== "" || confirmRemoval
   property var pasteJob: null
@@ -1114,6 +1116,17 @@ Panel {
         width: parent.width
         spacing: Style.space(10)
         Text {
+          visible: !root.confirmRemoval
+          width: parent.width
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          font.family: Style.font.family
+          font.pixelSize: root.fontBody
+          font.bold: true
+          color: root.foreground
+          text: root.setupTitle
+        }
+        Text {
           width: parent.width
           textFormat: Text.PlainText
           wrapMode: Text.Wrap
@@ -1121,6 +1134,7 @@ Panel {
           font.pixelSize: root.fontBody
           color: root.foreground
           text: root.confirmRemoval ? strings.t("integration.removeHint")
+            : root.integrationInstalled ? strings.t("integration.renew").arg(root.approvalPair)
             : strings.t("integration.setup").arg(root.approvalPair)
         }
         Row {
@@ -1130,7 +1144,8 @@ Panel {
             onClicked: root.dismissApproval()
           }
           Button {
-            text: root.confirmRemoval ? strings.t("integration.remove") : strings.t("integration.install")
+            text: root.confirmRemoval ? strings.t("integration.remove")
+              : root.integrationInstalled ? strings.t("integration.update") : strings.t("integration.install")
             onClicked: root.acceptApproval()
           }
         }

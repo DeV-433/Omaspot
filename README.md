@@ -90,9 +90,12 @@ station connection before activation. Auto channel respects the chosen band.
 
 ### Firewall (UFW)
 
-On first start with UFW installed, review the Wi-Fi and Ethernet interfaces
-shown in the panel. **Install and start** builds the C dispatcher locally
-as your user with GCC, pkg-config and libnm headers (Arch packages
+With UFW installed, your first start from the panel or bar shows a
+**One-time hotspot setup** notice. Review the Wi-Fi and Ethernet interfaces.
+Cancel leaves the hotspot off. If an update or configuration change requires
+fresh approval, the panel offers **Update and start**.
+
+**Install and start** builds the C dispatcher locally as your user with GCC, pkg-config and libnm headers (Arch packages
 `base-devel` and `libnm`). The build needs no network access. Setup discards
 the temporary build directory and requests administrator approval
 for a root-owned NetworkManager hook in
