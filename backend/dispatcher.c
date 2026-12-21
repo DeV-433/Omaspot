@@ -6,11 +6,13 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <linux/openat2.h>
+#include <linux/rtnetlink.h>
+#include <net/if.h>
 #include <pwd.h>
-#include <sys/syscall.h>
 #include <stdio.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #define ROOT "/etc/NetworkManager/dispatcher.d"
@@ -156,10 +158,9 @@ static void complete(GObject *child, GAsyncResult *result, gpointer data) {
 }
 
 // All arguments are fixed or validated single tokens. No shell expansion.
-static int command(const char *cmd, const char *input, char **output) {
+static int command(const char *cmd, const char *input) {
     g_auto(GStrv) args = g_strsplit(cmd, " ", -1);
-    GSubprocessFlags flags =
-        output ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_STDOUT_SILENCE;
+    GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDOUT_SILENCE;
     if (input)
         flags |= G_SUBPROCESS_FLAGS_STDIN_PIPE;
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(flags);
@@ -177,7 +178,7 @@ static int command(const char *cmd, const char *input, char **output) {
     while (!result)
         g_main_context_iteration(NULL, TRUE);
     g_source_destroy(timer);
-    if (!g_subprocess_communicate_utf8_finish(child, result, output, NULL, NULL) ||
+    if (!g_subprocess_communicate_utf8_finish(child, result, NULL, NULL, NULL) ||
         !g_subprocess_get_if_exited(child))
         return 2;
     return g_subprocess_get_exit_status(child);
@@ -185,12 +186,59 @@ static int command(const char *cmd, const char *input, char **output) {
 typedef struct ifaddrs InterfaceAddress;
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(InterfaceAddress, freeifaddrs)
 
+// Ask the kernel for the same IPv4 route as the backend's "ip route get".
+// A route lookup sends no packets and respects policy routing.
+static gboolean approved_route(void) {
+    unsigned int expected = if_nametoindex(uplink);
+    if (!expected)
+        return FALSE;
+    struct {
+        struct nlmsghdr header;
+        struct rtmsg route;
+        struct rtattr dst;
+        uint32_t address;
+    } request = {
+        .header = {.nlmsg_len = sizeof request,
+                   .nlmsg_type = RTM_GETROUTE,
+                   .nlmsg_flags = NLM_F_REQUEST,
+                   .nlmsg_seq = 1},
+        .route = {.rtm_family = AF_INET, .rtm_dst_len = 32},
+        .dst = {.rta_len = RTA_LENGTH(sizeof(uint32_t)), .rta_type = RTA_DST},
+        .address = htonl(0x01010101),
+    };
+    struct sockaddr_nl peer = {.nl_family = AF_NETLINK};
+    socklen_t len = sizeof peer;
+    struct timeval timeout = {.tv_sec = 1};
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0)
+        return FALSE;
+    union {
+        struct nlmsghdr header;
+        char bytes[8192];
+    } reply;
+    ssize_t size = -1;
+    if (!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) &&
+        sendto(fd, &request, sizeof request, 0, (struct sockaddr *)&peer, len) == sizeof request)
+        size = recvfrom(fd, &reply, sizeof reply, MSG_TRUNC, (struct sockaddr *)&peer, &len);
+    close(fd);
+    struct nlmsghdr *msg = &reply.header;
+    if (size < 0 || (size_t)size > sizeof reply || len != sizeof peer || peer.nl_pid ||
+        !NLMSG_OK(msg, size) || msg->nlmsg_seq != 1 || msg->nlmsg_type != RTM_NEWROUTE ||
+        msg->nlmsg_len < NLMSG_LENGTH(sizeof(struct rtmsg)))
+        return FALSE;
+    struct rtmsg *route = NLMSG_DATA(msg);
+    if (route->rtm_family != AF_INET || route->rtm_type != RTN_UNICAST)
+        return FALSE;
+    int remaining = RTM_PAYLOAD(msg);
+    for (struct rtattr *attr = RTM_RTA(route); RTA_OK(attr, remaining);
+         attr = RTA_NEXT(attr, remaining))
+        if (attr->rta_type == RTA_OIF && RTA_PAYLOAD(attr) == sizeof expected)
+            return memcmp(RTA_DATA(attr), &expected, sizeof expected) == 0;
+    return FALSE;
+}
+
 static char *subnet(void) {
-    g_autofree char *route = NULL;
-    if (command("/usr/bin/ip -4 route get 1.1.1.1", NULL, &route))
-        return NULL;
-    g_autofree char *expected = g_strdup_printf(" dev %s ", uplink);
-    if (!strstr(route, expected))
+    if (!approved_route())
         return NULL;
     // Query the kernel directly. Fail closed on ambiguous addresses or masks.
     g_autoptr(InterfaceAddress) interfaces = NULL;
@@ -239,14 +287,14 @@ static char **rules(const char *address) {
 }
 static int firewall(const char *action, const char *rule) {
     g_autofree char *cmd = g_strdup_printf("/usr/bin/iptables -w 2 %s %s", action, rule);
-    return command(cmd, NULL, NULL);
+    return command(cmd, NULL);
 }
 static gboolean batch(const char *action, char **v) {
     g_autoptr(GString) data = g_string_new("*filter\n");
     for (int i = 0; i < COUNT; i++)
         g_string_append_printf(data, "%s %s\n", action, v[i]);
     g_string_append(data, "COMMIT\n");
-    return command("/usr/bin/iptables-restore --noflush -w 2", data->str, NULL) == 0;
+    return command("/usr/bin/iptables-restore --noflush -w 2", data->str) == 0;
 }
 static gboolean cleanup(void) {
     if (!drop("ready"))
@@ -280,9 +328,13 @@ static gboolean handle(const char *action) {
     if (same(action, "down") && access("address", F_OK) && errno == ENOENT)
         return drop("ready");
     g_autofree char *path = live();
-    g_autofree char *address = path ? subnet() : NULL;
+    if (!path) {
+        gboolean cleared = cleanup();
+        return same(action, "down") && cleared;
+    }
+    g_autofree char *address = subnet();
     g_auto(GStrv) v = rules(address);
-    g_autofree char *record = path ? g_strdup_printf("%s %s", uuid, path) : NULL;
+    g_autofree char *record = g_strdup_printf("%s %s", uuid, path);
     g_autofree char *ready = read_file("ready"), *saved = read_file("address");
     gboolean current = v && same(record, ready) && same(saved, address);
     if (same(action, "down"))

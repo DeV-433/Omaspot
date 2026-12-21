@@ -10,7 +10,7 @@ echo 11111111-1111-4111-8111-111111111111 > "$HOME/.local/state/omarchy/settings
 cat > "$tmp/nmcli" <<'MOCK'
 #!/bin/bash
 echo query >> "$HOME/queries"
-echo 'wlan0:wifi:connected:11111111-1111-4111-8111-111111111111'
+echo "wlan0:wifi:${AP_STATE_MOCK:-connected}:11111111-1111-4111-8111-111111111111"
 MOCK
 cat > "$tmp/iw" <<'MOCK'
 #!/bin/bash
@@ -21,6 +21,8 @@ case "$*" in
   "dev wlan0 station dump")
     case "$SCAN" in
       failed) exit 1 ;;
+      garbage) echo 'unexpected output' ;;
+      invalid) echo 'Station malformed' ;;
       joined) echo 'Station AA:BB:CC:DD:EE:FF (on wlan0)' ;;
     esac ;;
   *) exit 1 ;;
@@ -30,6 +32,14 @@ printf '#!/bin/bash\nexit 0\n' > "$tmp/ip"
 chmod +x "$tmp"/{nmcli,iw,ip}
 
 [[ $(backend/omaspotctl status) == $'active\twlan0\t0\t\t\t6\t2437' ]]
+for state in 'connecting (configuring)' 'disconnecting'; do
+  [[ $(AP_STATE_MOCK="$state" backend/omaspotctl status --brief) == pending ]]
+  [[ -z $(AP_STATE_MOCK="$state" backend/omaspotctl clients --snapshot) ]]
+done
+for scan in invalid garbage; do
+  if SCAN="$scan" backend/omaspotctl clients --snapshot >"$tmp/out"; then exit 1; fi
+  [[ ! -s $tmp/out ]]
+done
 [[ $(cat "$tmp/calls") == info ]]
 [[ $(SCAN=empty backend/omaspotctl clients --snapshot) == stations=0 ]]
 if SCAN=failed backend/omaspotctl clients --snapshot > "$tmp/out"; then exit 1; fi
@@ -112,3 +122,21 @@ printf '%s\n' '#!/bin/bash' 'echo running' >"$tmp/systemctl"
 chmod +x "$tmp/systemctl"
 [[ $(backend/omaspotctl status) == inactive* ]]
 [[ ! -f "$ACTIVE_MARKER" ]]
+
+# Check the literal Wi-Fi payload without logging credentials or invoking a radio.
+printf '#!/bin/bash\ncat\n' >"$tmp/qrencode"
+chmod +x "$tmp/qrencode"
+python3 - <<'PY'
+import subprocess
+def qr(name, key):
+    return subprocess.run(["backend/omaspotctl", "qr"], text=True, capture_output=True,
+                          input=name + "\n" + key + "\n")
+def escape(value):
+    return "".join(chr(92) + c if c in (';', ':', ',', '"', chr(92)) else c for c in value)
+for name, key in [('📡' * 8, '1' * 63), (' café;,"&' + chr(92), ' :&,";abc' + chr(92))]:
+    result = qr(name, key)
+    assert result.returncode == 0 and result.stdout == f"WIFI:S:{escape(name)};T:WPA;P:{escape(key)};;"
+for name, key in [('📡' * 9, 'abcdefgh'), ('test', 'bad☃pass'), ('test', 'short'), ('bad\t', 'abcdefgh')]:
+    result = qr(name, key)
+    assert result.returncode != 0 and not result.stdout
+PY

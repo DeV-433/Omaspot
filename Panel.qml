@@ -35,10 +35,8 @@ Panel {
   property string liveBand: ""
   property string liveChannel: ""
   property string statusError: ""
+  property int statusRetries: 0
   property string errorMessage: ""
-  // Why the last hotspot stopped on its own (suspend, link loss, create_ap
-  // exiting). Unlike errorMessage it does not time out, so it is still there
-  // when the panel is opened long after the fact; the next start clears it.
   // Diagnostic report for the error on screen, straight from the backend's
   // output. Kept in memory only: the next error or a shell restart drops it.
   property string errorReport: ""
@@ -295,6 +293,7 @@ Panel {
     startExited = false
     startFinishTimer.stop()
     if (startExitCode === 42 && /^[A-Za-z0-9_.-]{1,15}\/[A-Za-z0-9_.-]{1,15}$/.test(startReport)) {
+      if (hotspotActive) return
       approvalPair = startReport
       if (!opened) open()
       return
@@ -379,6 +378,10 @@ Panel {
     if (statusProc.obsolete || startPending || stopProc.running) return
     var result = Model.parseStatus(raw)
     if (result.state === "unknown") {
+      // A transition can outlast the process that requested it. Retry briefly
+      // even with the panel closed, then use the normal event-driven cadence.
+      statusRetries = Math.min(statusRetries + 1, 4)
+      if (result.pending && statusRetries < 4) return
       if (statusError === "" && busy && !opened) {
         var message = status === "starting" ? strings.t("notice.startUnknown") : strings.t("notice.stopUnknown")
         root.notify(message, strings.t("error.networkManager"),
@@ -388,6 +391,7 @@ Panel {
       statusError = strings.t("error.status")
       return
     }
+    statusRetries = 0
     statusError = ""
     var previous = status
     if (result.state === "inactive") announceStart = false
@@ -742,6 +746,11 @@ Panel {
     }
     onLoadFailed: root.showError(strings.t("error.settings"))
     onSaved: secureStatePermissionTimer.restart()
+    onSaveFailed: {
+      // Do not let the write cache suppress the next save attempt.
+      root.lastSavedText = ""
+      root.showError(strings.t("error.settingsSave"))
+    }
   }
 
   Process {
@@ -854,12 +863,7 @@ Panel {
         // Never wait forever on a stream that does not report its end.
         if (root.startExited) startFinishTimer.restart()
       } else if (root.startPending) {
-        // The NetworkManager backend's start returns as soon as the AP is
-        // activated, while the hotspot stays up, so exit code 0 is success
-        // here rather than the process dying early (the create_ap holder
-        // semantics on main). Clear the pending flag and let the status
-        // poll that follows confirm "active" (or, if activation somehow
-        // did not stick, report the start as having exited).
+        // Wait for a confirmed active profile before announcing success.
         root.startPending = false
       }
       root.refreshStatus()
@@ -963,10 +967,11 @@ Panel {
     id: statusTimer
     // Check once on load and after actions. No wakeups while closed and off.
     repeat: true
-    running: root.opened || root.hotspotActive || root.busy
+    readonly property bool retrying: root.statusRetries > 0 && root.statusRetries < 4
+    running: root.opened || root.hotspotActive || root.busy || retrying
     // Wi-Fi events trigger an immediate check. Keep a slower fallback for
     // an empty AP, except when monitoring the idle shutdown deadline.
-    interval: root.statusError ? 5000 : root.busy ? 1000
+    interval: retrying ? 1000 : root.statusError ? 5000 : root.busy ? 1000
       : root.opened ? (root.hotspotActive ? 5000 : 10000)
       : root.scanAvailable && root.connectedCount === 0 && root.idleShutdown === "off" ? 15000 : 10000
     onTriggered: if (!statusProc.running) root.refreshStatus()

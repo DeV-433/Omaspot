@@ -200,6 +200,7 @@ valid_uuid() {
 
 find_active_ap() {
   AP_IFACE=''
+  AP_STATE=''
   local device type state uuid devices
   devices="$(nmcli -t -f DEVICE,TYPE,STATE,CON-UUID device status 2>/dev/null)" || return 2
   PROFILE_UUID=''
@@ -209,6 +210,7 @@ find_active_ap() {
     [[ $type == wifi && $uuid == "$PROFILE_UUID" ]] || continue
     valid_iface "$device" || continue
     AP_IFACE="$device"
+    AP_STATE="$state"
     return 0
   done <<<"$devices"
   return 1
@@ -273,6 +275,9 @@ system_shutting_down() {
 
 status() {
   if find_active_ap; then
+    # NetworkManager exposes the UUID even while associating or tearing down.
+    # Keep ownership for stop/remove, but never announce an unconfirmed AP.
+    [[ $AP_STATE == connected ]] || { printf 'pending\n'; return 0; }
     if [ ! -e "$ACTIVE_MARKER" ]; then
       secure_run_dir && ( umask 077; : >"$ACTIVE_MARKER" ) 2>/dev/null || true
     fi
@@ -328,6 +333,17 @@ fail_start() {
   return 1
 }
 
+# Byte limits and printable ASCII checks without spawning wc and grep.
+validate_credentials() {
+  local LC_ALL=C
+  [[ -n $1 ]] || die "Hotspot name is empty"
+  (( ${#1} <= 32 )) || die "Hotspot name is longer than 32 bytes"
+  [[ $1 != *[[:cntrl:]]* ]] || die "Hotspot name contains a control character"
+  (( ${#2} >= 8 )) || die "Security key must be at least 8 characters"
+  (( ${#2} <= 63 )) || die "Security key is longer than 63 characters"
+  [[ $2 != *[![:print:]]* ]] || die "Security key can only use plain letters, digits and symbols"
+}
+
 start_nm() {
   command -v nmcli >/dev/null || die "$(fmt_error "nmcli is missing" "Install NetworkManager with yay -S --needed networkmanager")"
   command -v ip >/dev/null || die "$(fmt_error "The ip command is missing" "Install it with yay -S --needed iproute2")"
@@ -347,15 +363,7 @@ start_nm() {
     wifi="$(select_wifi "$default_upstream")" || return 1
   fi
   [ -n "$wifi" ] || die "$(fmt_error "No Wi-Fi adapter is available" "Turn Wi-Fi on and check that NetworkManager can see your adapter.")"
-  [ -n "$ssid" ] || die "Hotspot name is empty"
-  # Wi-Fi counts the name in bytes, so measure bytes, not characters.
-  [ "$(printf '%s' "$ssid" | wc -c)" -le 32 ] || die "Hotspot name is longer than 32 bytes"
-  [ "${#password}" -ge 8 ] || die "Security key must be at least 8 characters"
-  [ "${#password}" -le 63 ] || die "Security key is longer than 63 characters"
-  # A WPA passphrase is printable ASCII; hostapd rejects anything else.
-  if printf '%s' "$password" | LC_ALL=C grep -q '[^ -~]'; then
-    die "Security key can only use plain letters, digits and symbols"
-  fi
+  validate_credentials "$ssid" "$password"
   case "$band" in 2.4|5) ;; *) die "Unsupported Wi-Fi band" ;; esac
 
   # These reach nmcli/iw/helper arguments, so validate before interpolating
@@ -682,25 +690,26 @@ valid_ipv4() {
 # backend asks dnsmasq itself over DNS (reverse lookup), which answers
 # from its leases without needing file access.
 clients() {
-  find_active_ap || return 0
+  find_active_ap && [[ $AP_STATE == connected ]] || return 0
   scan_clients "$@"
 }
 
 scan_clients() {
   local iface="$AP_IFACE"
-  local station_line station_word mac key neigh_line neigh_ip neigh_mac field_i _rest
+  local station_word mac key neigh_line neigh_ip neigh_mac field_i _rest
   local -a neigh_words=()
   declare -A associated=() neigh=()
 
   # A failed station query must never count as an empty hotspot.
   local stations
   stations="$(iw dev "$iface" station dump 2>/dev/null)" || return 1
-  while IFS= read -r station_line; do
-    read -r station_word mac _rest <<<"$station_line"
-    [ "$station_word" = Station ] || continue
+  while read -r station_word mac _rest; do
+    [[ $station_word == Station ]] || continue
     valid_mac "$mac" || return 1
     associated["${mac,,}"]=1
   done <<<"$stations"
+  # Only truly empty output is evidence of zero stations.
+  [[ -z $stations || ${#associated[@]} -gt 0 ]] || return 1
   # The bar only needs station membership. Keep the same validated snapshot
   # format for idle shutdown, without neighbour or DNS lookups while closed.
   if [[ ${1:-} == --snapshot || ${1:-} == --brief ]]; then
@@ -773,18 +782,18 @@ scan_clients() {
 
 qr() {
   need qrencode
-  local ssid password payload esc_ssid esc_password
+  local ssid password char
   IFS= read -r ssid || true
   IFS= read -r password || true
-  [ -n "$ssid" ] || die "Hotspot name is empty"
-
-  # Escape the characters defined by the Wi-Fi QR payload format.
-  esc_ssid="$(printf '%s' "$ssid" | sed 's/\\/\\\\/g; s/;/\\;/g; s/,/\\,/g; s/:/\\:/g; s/"/\\"/g')"
-  esc_password="$(printf '%s' "$password" | sed 's/\\/\\\\/g; s/;/\\;/g; s/,/\\,/g; s/:/\\:/g; s/"/\\"/g')"
-  payload="WIFI:S:${esc_ssid};T:WPA;P:${esc_password};;"
+  validate_credentials "$ssid" "$password"
+  # Escape backslashes first so the other escapes are not doubled.
+  for char in '\' ';' ',' ':' '"'; do
+    ssid=${ssid//"$char"/"\\$char"}
+    password=${password//"$char"/"\\$char"}
+  done
   # The panel's white tile already gives the code a quiet zone, so a 2-module
   # margin is enough and leaves room for larger modules.
-  printf '%s' "$payload" | qrencode -t ASCII -m 2 -o -
+  printf 'WIFI:S:%s;T:WPA;P:%s;;' "$ssid" "$password" | qrencode -t ASCII -m 2 -o -
 }
 
 bindings_available() {

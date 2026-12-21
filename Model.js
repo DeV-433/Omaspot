@@ -22,7 +22,10 @@ function parseState(raw) {
     var keys = ["ssid", "password", "band", "channelMode", "channel", "upstream", "idleShutdown"]
     for (var i = 0; i < keys.length; i++) {
       var key = keys[i]
-      if (value[key] !== undefined && value[key] !== null)
+      // Never turn malformed credentials into predictable strings such as
+      // "[object Object]". Only numeric preferences have a legacy number form.
+      if (typeof value[key] === "string" || (typeof value[key] === "number" &&
+          (key === "band" || key === "channel" || key === "idleShutdown")))
         result[key] = String(value[key])
     }
   } catch (e) {
@@ -46,10 +49,12 @@ function parseStatus(raw) {
   var tail = boundary < 0 ? "" : text.slice(boundary + 1)
   var fields = line.split("\t")
   return {
-    state: fields[0] === "active" || fields[0] === "inactive" ? fields[0] : "unknown",
+    state: fields[0] === "inactive" ? "inactive"
+      : fields[0] === "active" && fields.length >= 6 &&
+        /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$/.test(fields[1]) ? "active" : "unknown",
+    pending: fields[0] === "pending",
     hotspotInterface: fields[1] || "",
-    // The running AP's real channel and frequency, which can differ from the
-    // saved band when it follows the Wi-Fi network it shares.
+    // NetworkManager can choose a different channel from the saved value.
     liveChannel: /^[0-9]+$/.test(fields[5] || "") ? fields[5] : "",
     liveBand: /^[0-9]+$/.test(fields[6] || "") ? (Number(fields[6]) < 3000 ? "2.4" : "5") : "",
     // Why the hotspot went away; only present on the poll that noticed it.
@@ -183,8 +188,10 @@ function parseSnapshot(raw) {
   var header = /^stations=(\d+)\n/.exec(raw)
   if (!header) return null
   var rows = raw.slice(header[0].length)
-  var clients = parseClients(rows)
-  return clients.length === Number(header[1]) && (clients.length || !rows.trim()) ? clients : null
+  if (header[1] === "0") return rows === "" ? [] : null
+  if (!rows || !rows.endsWith("\n")) return null
+  var clients = parseClients(rows, true)
+  return clients && clients.length === Number(header[1]) ? clients : null
 }
 
 // Shared shell controls can interpret markup. Keep the actual SSID intact.
@@ -192,7 +199,7 @@ function displayText(value) {
   return String(value).replace(/</g, "‹").replace(/>/g, "›")
 }
 
-function parseClients(raw) {
+function parseClients(raw, strict) {
   // Backend protocol: one device per line, tab separated, as
   // mac, ip, hostname, state. Every field is re-validated here so a malformed
   // or spoofed backend response still cannot put unexpected text in the flyout.
@@ -200,19 +207,23 @@ function parseClients(raw) {
   var result = []
   var seen = {}
   for (var i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === "") continue
+    if (i === lines.length - 1 && !lines[i]) break
     var fields = lines[i].split("\t")
+    if (strict && (fields.length !== 4 || fields[3] !== "connected")) return null
     if (fields.length < 4) continue
 
     var mac = String(fields[0] || "").trim()
     var ip = String(fields[1] || "").trim()
     var name = String(fields[2] || "").trim()
 
-    if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac)) continue
-    if (seen[mac]) continue
+    if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) || seen[mac]) {
+      if (strict) return null
+      continue
+    }
     seen[mac] = true
 
-    if (ip !== "*" && !/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip)) ip = "*"
+    if (ip !== "*" && (!/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip) ||
+        ip.split(".").some(function(part) { return Number(part) > 255 }))) ip = "*"
     // No usable name (common with phones that hide their real address): label
     // it by the end of its MAC rather than showing the whole address.
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) name = "Device " + mac.slice(-5).toUpperCase()

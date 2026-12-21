@@ -18,6 +18,14 @@ cat >>"$tmp/Panel.qml" <<'QML'
     onTriggered: {
       if (!root.settingsLoaded || root.password.length !== 20) throw Error("Missing generated key")
       if (statusTimer.running || statusProc.running) throw Error("Polling while closed and off")
+      // A pending activation must not claim success or cause endless idle polling.
+      root.applyStatus("pending\n")
+      if (root.hotspotActive || !statusTimer.running || statusTimer.interval !== 1000)
+        throw Error("Missing transition retry")
+      for (let n = 0; n < 3; ++n) root.applyStatus("pending\n")
+      if (statusTimer.running || !root.statusError) throw Error("Unbounded pending retry")
+      root.applyStatus("inactive\n")
+      if (root.statusRetries || root.statusError) throw Error("Recovery did not reset retry state")
       root.watchDevices = true
       root.wifiSnapshot = "test AP"
       if (!networkChanged.running) throw Error("Missed Wi-Fi change")

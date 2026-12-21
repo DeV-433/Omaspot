@@ -222,3 +222,27 @@ test("combined polls preserve scan completeness and inactive diagnostics", () =>
   assert.equal(scan("stations=1\naa:bb:cc:dd:ee:ff\t*\t*\tconnected\n").length, 1)
   assert.equal(Model.parseStatus("inactive\t\t\t\tfailed\nreport\n").report, "report")
 })
+
+test("malformed saved credentials never become a predictable passphrase", () => {
+  for (const password of [{}, ["password"], 12345678, true]) {
+    const state = Model.parseState(JSON.stringify({ password, ssid: {}, upstream: "-bad" }))
+    assert.equal(state.password, "")
+    assert.equal(state.ssid, "Omaspot")
+    assert.equal(state.upstream, "-bad") // Never silently switch a selected source to Auto.
+  }
+  assert.equal(Model.parseState('{"password":"12345678"}').password, "12345678")
+})
+
+test("pending and truncated status cannot confirm activation", () => {
+  assert.equal(Model.parseStatus("pending\n").pending, true)
+  for (const raw of ["pending\n", "active", "active\t\t0", "active\twlan0", "active\t-bad\t0\t\t\t"])
+    assert.equal(Model.parseStatus(raw).state, "unknown")
+})
+
+test("incomplete or inconsistent stations never count as a successful scan", () => {
+  const row = "aa:bb:cc:dd:ee:ff\t10.42.0.8\tphone\tconnected\n"
+  for (const data of [row.trimEnd(), row + row, row + "noise\n", row.replace("connected", "seen")])
+    assert.equal(Model.parseSnapshot("stations=1\n" + data), null)
+  assert.equal(Model.parseSnapshot("stations=0\n\n"), null)
+  assert.equal(Model.parseClients(row.replace("10.42", "301.42"))[0].ip, "*")
+})
