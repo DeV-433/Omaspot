@@ -2,83 +2,74 @@
 
 # Omaspot
 
-An Omarchy bar plugin for turning a Wi-Fi hotspot on and off from the bar.
-It drives [NetworkManager](https://networkmanager.dev) directly — one
-user-owned AP profile, activated and deactivated like any other connection —
-and follows the Omarchy shell's theme.
+Share your Ethernet connection as a Wi-Fi hotspot from the Omarchy bar.
+Omaspot uses NetworkManager directly and follows your shell theme.
 
 ## Features
 
-- One-click hotspot toggle from the bar
-- A signal icon with a dash when off, a dot when broadcasting, and one
-  vertical bar per connected device, up to three. The flyout shows the
-  exact count.
-- QR code to join and a list of connected devices while the hotspot is on
-- Optional automatic turn-off after 15 or 30 minutes with no device connected
-- Auto-detected Wi-Fi card and internet source
-- 2.4 GHz or 5 GHz, with automatic or manual channel
-- Shares Ethernet via NetworkManager shared mode
-- Plain-language errors with a next step, and **Copy log** for a full
-  diagnostic report
-- The hotspot is owned by NetworkManager, so it survives shell reloads and
-  stops cleanly at logout and shutdown
+- Right-click to start sharing with your saved settings.
+- Show a QR code so guests can join without typing the password.
+- See the connection count on the bar icon and the full device list in the panel.
+- Choose 2.4 GHz or 5 GHz and set a channel manually or let NetworkManager pick one.
+- Turn the hotspot off automatically after 15 or 30 minutes without a connected device.
 
 ## Requirements
 
-Omaspot needs NetworkManager (already part of Omarchy), `dnsmasq` for the
-shared-mode DHCP/DNS, and `python-gobject` (the NetworkManager bindings the
-backend uses to create its profile without exposing the passphrase):
+You need an Ethernet connection, a Wi-Fi adapter that supports access point
+mode and NetworkManager. Omaspot does not share Wi-Fi over Wi-Fi.
+
+Install the hotspot dependencies on Omarchy.
 
 ```sh
 yay -S --needed dnsmasq python-gobject iw iproute2
 ```
 
-Run `backend/omaspotctl doctor` to check dependencies, including the Python
-bindings and, on machines with UFW, `pkexec` and `iptables`.
+With UFW installed, [first-time firewall setup](#firewall-ufw) also requires
+`base-devel` and `libnm` to build the helper, plus `pkexec`, `iptables` and
+`iptables-restore` for installation and firewall management.
+
+Optional packages enable additional features.
+
+| Package | Feature |
+| --- | --- |
+| `qrencode` | QR codes for joining the hotspot |
+| `bind` | Device name lookups with `dig` |
+| `wl-clipboard` | **Copy log** and clipboard paste |
 
 ## Install
 
-On systems with UFW, Omaspot builds a NetworkManager dispatcher during
-[first-time firewall setup](#firewall-ufw). See the
-[dispatcher report](DISPATCHER-REPORT.md) for test coverage and rollback.
+Omarchy plugins run inside the shell process with your user privileges.
+Review the source before enabling the plugin.
 
 ```sh
-omarchy plugin add https://github.com/DeV-433/Omaspot.git --enable --yes
+omarchy plugin add https://github.com/DeV-433/Omaspot.git --enable
 ```
 
-Stop sharing before uninstalling. For immediate cleanup or before switching
-branches, select **Remove firewall integration** in the panel and approve
-removal. Disabling Omaspot keeps the helper installed.
-
-If you uninstall directly, the helper checks the standard plugin directory
-on NetworkManager events. The first event that detects removal clears its
-rules. A later event at least 60 seconds after that observation removes the
-helper without another prompt. With no further events it can remain installed.
-See the [cleanup limitations](DISPATCHER-REPORT.md#automatic-removal).
+To check core dependencies after installation, run the following command.
+It does not check the build tools or optional packages.
 
 ```sh
-omarchy plugin remove io.github.devanshu.omaspot
+~/.config/omarchy/plugins/io.github.devanshu.omaspot/backend/omaspotctl doctor
 ```
-
-To update later:
-
-```sh
-omarchy plugin update io.github.devanshu.omaspot
-```
-
-Omaspot runs inside the Omarchy shell process. As with any plugin, review the
-code before installing it from a source you don't trust.
 
 ## Use
 
-Click the bar icon to open the panel, adjust the settings if needed, then flip
-the switch. Settings are locked while the hotspot is on.
+1. Connect Ethernet and make it the default internet connection.
+2. Left-click the bar icon to open the panel. Set the hotspot name and key,
+   then turn on the switch. With UFW installed, review the
+   [one-time setup](#firewall-ufw) before sharing.
+3. Scan the QR code from another device or enter the hotspot name and key.
+4. To stop sharing, turn off the switch in the panel. This also unlocks the settings.
+
+The icon shows a dash when off, a dot when broadcasting and one bar per
+connected device, up to three. Open the panel for the exact count.
+
+Right-clicking the icon starts the hotspot with your saved settings. It does
+nothing while the hotspot is already running.
 
 A fresh install uses the name `Omaspot` and generates a random 20-character
 key. Upgrades preserve saved keys. If you still use the old default key,
-change it before sharing. Settings are saved per user in
-`~/.local/state/omarchy/settings/io.github.devanshu.omaspot.json`, outside the
-plugin folder.
+change it before sharing.
 
 ### Internet source
 
@@ -95,13 +86,18 @@ With UFW installed, your first start from the panel or bar shows a
 Cancel leaves the hotspot off. If an update or configuration change requires
 fresh approval, the panel offers **Update and start**.
 
-**Install and start** builds the C dispatcher locally as your user with GCC, pkg-config and libnm headers (Arch packages
-`base-devel` and `libnm`). The build needs no network access. Setup discards
-the temporary build directory and requests administrator approval
-for a root-owned NetworkManager hook in
-`/etc/NetworkManager/dispatcher.d/90-omaspot-<uid>`. Review the code before
-approving. It runs on network events, adding temporary IPv4 rules for DHCP,
-DNS and forwarding while the approved hotspot is active.
+**Install and start** compiles the C dispatcher locally as your user.
+The build needs no network access. The dispatcher runs on NetworkManager
+events and adds temporary IPv4 rules for DHCP, DNS and forwarding while
+the approved hotspot is active.
+
+> [!IMPORTANT]
+> Setup and removal ask for administrator approval to run installer code
+> from your user-writable plugin directory as root. Setup installs a
+> persistent, root-owned executable at
+> `/etc/NetworkManager/dispatcher.d/90-omaspot-<uid>`. The checksums do not
+> authenticate the publisher. Only approve if you trust the local plugin
+> files, including any changes since installation.
 
 Normal starts and stops reuse the approval, including changes to the name,
 key, channel or band. A changed interface pair, profile UUID or helper
@@ -128,33 +124,61 @@ turning off. If it cannot read the list, it resets the idle timer.
 
 ### Device list
 
-Only currently connected devices are shown, read from the kernel's
-station table using `iw`, with addresses from the neighbour table. Device **names**
-are resolved using `dig` to ask dnsmasq over DNS (it answers reverse lookups from
-its DHCP leases) — dnsmasq is required to see names — and devices that
-provide no name fall back to a MAC-suffix label.
+Omaspot uses `iw` to list connected devices and the neighbour table to find
+their IP addresses. When `dig` is available, it asks dnsmasq for device
+names. If a lookup fails, the panel shows the last two bytes of the
+device's MAC address instead.
+
+## Update
+
+```sh
+omarchy plugin update io.github.devanshu.omaspot
+```
+
+## Uninstall
+
+Stop sharing first. For immediate cleanup, select **Remove firewall
+integration** in the panel and approve removal before uninstalling.
+Disabling Omaspot keeps the helper installed.
+
+```sh
+omarchy plugin remove io.github.devanshu.omaspot
+```
+
+If you uninstall directly, the helper checks the standard plugin directory
+on NetworkManager events. The first event that detects removal clears its
+rules. A later event at least 60 seconds after that observation removes the
+helper without another prompt. With no further events it can remain installed.
+See the [cleanup limitations](DISPATCHER-REPORT.md#automatic-removal).
 
 ## Troubleshooting
 
 ### Errors and Copy log
 
-The panel says what failed and what to try next. For start failures, **Copy
-log** puts a full diagnostic report on the clipboard — backend output, the
-hotspot profile with secrets hidden, and recent NetworkManager journal
-lines — ready to paste into an issue. The report is kept in memory only.
+When **Copy log** appears after a failed start, it copies a diagnostic
+report including the hotspot profile with secrets hidden, device details
+and recent NetworkManager journal entries. Review network names, addresses
+and other identifying details before posting the report publicly.
+
+The panel keeps the assembled report in memory. The backend also writes a
+local log at `~/.local/state/omarchy/settings/omaspot/networkmanager.log`.
 
 ### Logging out
 
-Omaspot's profile belongs to your user, so logging out deactivates the
-hotspot (and anything still connected to it) cleanly, leaving nothing behind
-holding the Wi-Fi card. Log back in and flip the switch to start again.
+NetworkManager manages the hotspot independently of the shell, so a shell
+reload leaves it running. Logging out of your last active session
+deactivates the user-restricted profile.
 
 ## Security note
 
+Omaspot saves the hotspot key in plain text in
+`~/.local/state/omarchy/settings/io.github.devanshu.omaspot.json` with
+owner-only permissions. Treat this file and the QR code as credentials.
+
 Omaspot creates one NetworkManager connection profile, **Omaspot hotspot**,
 restricted to your user (`connection.permissions`). NetworkManager stores
-the passphrase in that profile's root-owned file; Omaspot itself only ever
-passes it on stdin, never on a command line. The profile UUID is recorded in
+the passphrase in that profile's root-owned file. Omaspot passes it to
+its backend over standard input. The profile UUID is recorded in
 `~/.local/state/omarchy/settings/omaspot/profile-uuid`. Omaspot leaves any
 older profiles without a recorded UUID alone. To remove an old profile,
 verify its UUID with `nmcli connection show` and use
@@ -162,10 +186,14 @@ verify its UUID with `nmcli connection show` and use
 
 ## Development
 
+The lifecycle tests compile the native dispatcher with GCC, pkg-config
+and the libnm headers. See the [dispatcher report](DISPATCHER-REPORT.md)
+for firewall test coverage and rollback instructions.
+
 ```sh
 omarchy plugin validate .
 bash -n backend/omaspotctl
-python3 -m py_compile backend/nm-add-profile.py
+python3 -m py_compile backend/*.py
 backend/omaspotctl doctor   # check dependencies from a terminal
 node --test tests/model.test.js
 bash tests/backend.test.sh
@@ -201,9 +229,9 @@ A missing or incomplete station scan resets the idle grace period.
 The interface includes English, Hindi and Arabic. Run `node tests/catalog.cjs`
 to check the translations and animation settings, and `bash tests/widget.sh`
 on Omarchy to exercise the widget in an isolated preview. With `qrencode`
-installed, `bash tests/render.sh` verifies offscreen QR painting, reopening
-and device rows. It also decodes the painted tile when ImageMagick and
-ZBar are available. Run
+installed, `bash tests/render.sh` verifies offscreen QR painting, panel reopening,
+device rows and settings controls. It also decodes the painted tile when
+ImageMagick and ZBar are available. Run
 `bash tests/language.sh` to verify live language switching and RTL mirroring.
 
 English strings live in `i18n/en.json`. Add a sibling catalog named for an
