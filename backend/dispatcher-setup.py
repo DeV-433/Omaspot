@@ -36,8 +36,8 @@ def installed():
 def compile_hook():
     with tempfile.TemporaryDirectory(prefix="omaspot-") as tmp:
         out = Path(tmp) / "dispatcher"
-        libs = subprocess.check_output(["pkg-config", "--cflags", "--libs", "libnm"], text=True)
-        subprocess.run(["gcc", *flags.split(), "-x", "c", "-", "-o", out, *libs.split()],
+        cflags = subprocess.check_output(["pkg-config", "--cflags", "libnm"], text=True)
+        subprocess.run(["gcc", *flags.split(), "-x", "c", "-", "-o", out, *cflags.split()],
                        input=source, check=True, timeout=60)
         return out.read_bytes()
 

@@ -7,8 +7,8 @@ if [[ ${1:-} != --isolated ]]; then
   trap 'rm -rf "$tmp"' EXIT
   flags=(-Wall -Wextra -Werror -O2 -s -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now)
   if [[ ${SANITIZE:-} ]]; then flags+=(-fsanitize=address,undefined -fno-sanitize-recover=all -g); fi
-  gcc "${flags[@]}" backend/dispatcher.c -o "$tmp/real" $(pkg-config --cflags --libs libnm)
-  python3 tests/dispatcher-fixture.py | gcc "${flags[@]}" -x c - -o "$tmp/mock" -Wl,--no-as-needed $(pkg-config --cflags --libs libnm)
+  gcc "${flags[@]}" backend/dispatcher.c -o "$tmp/real" $(pkg-config --cflags libnm)
+  python3 tests/dispatcher-fixture.py | gcc "${flags[@]}" -x c - -o "$tmp/mock" $(pkg-config --cflags libnm)
   sudo -n unshare --net --mount --propagation private --pid --fork --kill-child --mount-proc \
     bash tests/firewall.test.sh --isolated "$(readlink /proc/self/ns/net)" "$(readlink /proc/self/ns/mnt)" "$tmp"
   exit
