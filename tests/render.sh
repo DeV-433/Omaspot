@@ -23,6 +23,7 @@ chmod +x "$tmp/backend/omaspotctl"
 cat >"$tmp/TestWindow.qml" <<'QML'
 import QtQuick
 Window {
+  id: testWindow
   property var anchorItem
   property var owner
   property var bar
@@ -30,51 +31,65 @@ Window {
   property bool open
   property int contentWidth
   property int contentHeight
+  property Component content: null
+  property bool contentRequested: false
+  readonly property Item loadedContent: contentLoader.item
+  readonly property real loadedContentHeight: contentLoader.item ? contentLoader.item.implicitHeight : 0
   function fittedContentWidth(n) { return n }
   function fittedContentHeight(n) { return n }
+  onOpenChanged: if (open && content) contentRequested = true
   width: contentWidth
   transientParent: null
   height: 1000
   visible: open
+  Loader {
+    id: contentLoader
+    anchors.fill: parent
+    focus: true
+    active: !!testWindow.content && (testWindow.open || testWindow.contentRequested)
+    sourceComponent: testWindow.content
+  }
 }
 QML
 sed -i -e 's|Quickshell.env("HOME") + "/.local/state/omarchy/settings"|String(Qt.resolvedUrl(".")).slice(7)|' \
   -e 's/KeyboardPanel {/TestWindow {/' -e 's/watchDevices = true/watchDevices = false/' \
-  -e '/^  property bool settingsLoaded/i\  readonly property int rowCount: deviceList.count\n  readonly property bool painted: qrPaint.paintedOk\n  readonly property bool repainting: qrRepaintTimer.running\n  property int paints: 0\n  function captureQr() { qrPaint.save(Quickshell.env("QR_CAPTURE")) }' \
+  -e '/^  property bool settingsLoaded/i\  readonly property bool contentBuilt: !!panel.loadedContent\n  readonly property int rowCount: panel.loadedContent ? panel.loadedContent.deviceList.count : 0\n  readonly property bool painted: panel.loadedContent ? panel.loadedContent.qrPaint.paintedOk : false\n  readonly property bool repainting: panel.loadedContent ? panel.loadedContent.qrRepaintTimer.running : false\n  property int paints: 0\n  function captureQr() { panel.loadedContent.qrPaint.save(Quickshell.env("QR_CAPTURE")) }' \
   -e '/paintedOk = runs.length/a\                root.paints++' "$tmp/Panel.qml"
 # Exercise the actual inline controls after the render checks.
 sed -i '$d' "$tmp/Panel.qml"
 cat >>"$tmp/Panel.qml" <<'QML'
   function verifySettings() {
+    const ui = panel.loadedContent
+    if (!ui) throw Error("Lazy content not loaded")
     const buttons = []
     function collect(item) {
       if (item instanceof Choice) buttons.push(item)
       else for (const child of item.children) collect(child)
     }
-    collect(content)
-    if (buttons.length !== 7 || buttons.some(b => b.enabled) || ssidField.enabled ||
-        replaceFieldText(ssidField, 0, 0, "x")) throw Error("Settings unlocked on active hotspot")
+    collect(ui.contentColumn)
+    if (buttons.length !== 7 || buttons.some(b => b.enabled) || ui.ssidField.enabled ||
+        replaceFieldText(ui.ssidField, 0, 0, "x")) throw Error("Settings unlocked on active hotspot")
     status = "inactive"
     if (buttons.some(b => !b.enabled || !b.visible || !b.width || !b.height))
       throw Error("Missing settings choice")
     buttons[1].clicked()
     buttons[3].clicked()
     buttons[5].clicked()
-    if (band !== "5" || channel !== "149" || !channelField.visible || idleShutdown !== "15" ||
+    if (band !== "5" || channel !== "149" || !ui.channelField.visible || idleShutdown !== "15" ||
         !buttons[1].selected || !buttons[3].selected || !buttons[5].selected)
       throw Error("Settings selection failed")
     saveTimer.stop()
-    if (replaceFieldText(channelField, 0, 3, "abc") || saveTimer.running)
+    if (replaceFieldText(ui.channelField, 0, 3, "abc") || saveTimer.running)
       throw Error("Saved invalid channel")
-    replaceFieldText(channelField, 0, 3, "36")
-    replaceFieldText(ssidField, 0, ssid.length, "Example")
-    replaceFieldText(passwordField, 0, password.length, "example-key")
+    replaceFieldText(ui.channelField, 0, 3, "36")
+    replaceFieldText(ui.ssidField, 0, ssid.length, "Example")
+    replaceFieldText(ui.passwordField, 0, password.length, "example-key")
     if (channel !== "36" || ssid !== "Example" || password !== "example-key" ||
-        !passwordField.password || !saveTimer.running) throw Error("Field edit failed")
+        !ui.passwordField.password || !saveTimer.running) throw Error("Field edit failed")
     buttons[0].clicked()
     buttons[2].clicked()
     buttons[6].clicked()
-    if (channel !== "1" || channelField.visible || idleShutdown !== "30") throw Error("Reset failed")
+    if (channel !== "1" || ui.channelField.visible || idleShutdown !== "30") throw Error("Reset failed")
     buttons[4].clicked()
     if (idleShutdown !== "off") throw Error("Idle shutdown still on")
   }
@@ -94,10 +109,10 @@ ShellRoot {
     onTriggered: {
       const p = loader.item
       if (!p || !p.settingsLoaded || p.connectedCount !== 3) return
-      if (step === 0 && !p.rowCount && !p.paints) {
+      if (step === 0 && !p.contentBuilt && !p.rowCount && !p.paints) {
         p.open()
         step++
-      } else if (step === 1 && p.rowCount === 3 && p.painted && !p.repainting) {
+      } else if (step === 1 && p.contentBuilt && p.rowCount === 3 && p.painted && !p.repainting) {
         paints = p.paints
         interval = 600
         step++

@@ -68,9 +68,14 @@ valid_iface() {
 }
 
 auto_upstream_interface() {
-  local iface
-  iface="$(ip -o route get 1.1.1.1 2>/dev/null \
-    | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')" || return 1
+  local line norm iface=''
+  line="$(ip -o route get 1.1.1.1 2>/dev/null)" || return 1
+  line="${line%%$'\n'*}"
+  norm=" ${line//$'\t'/ } "
+  [[ $norm == *" dev "* ]] || return 1
+  iface="${norm#* dev }"
+  iface="${iface#"${iface%%[! ]*}"}"
+  iface="${iface%% *}"
   valid_iface "$iface" || return 1
   printf '%s' "$iface"
 }
@@ -83,21 +88,26 @@ valid_channel_for_band() {
   esac
 }
 
-group_or_world_writable() {
-  local mode
-  mode="$(stat -c '%a' -- "$1" 2>/dev/null)" || return 1
-  [ "${#mode}" -gt 3 ] && mode="${mode: -3}"
-  [ -n "$mode" ] || return 1
-  [ $((8#$mode & 8#022)) -ne 0 ]
-}
-
 secure_run_dir() {
-  [ ! -L "$RUN_DIR" ] || return 1
-  mkdir -p "$RUN_DIR" 2>/dev/null || return 1
-  [ -d "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ] || return 1
-  [ "$(stat -c '%u' -- "$RUN_DIR" 2>/dev/null)" = "$(id -u)" ] || return 1
+  local stat_out owner mode
+  if [[ -L $RUN_DIR ]]; then return 1; fi
+  if [[ ! -d $RUN_DIR ]]; then
+    mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+    [[ -d $RUN_DIR && ! -L $RUN_DIR ]] || return 1
+  fi
+  stat_out="$(stat -c '%u %a' -- "$RUN_DIR" 2>/dev/null)" || return 1
+  owner="${stat_out%% *}"
+  mode="${stat_out#* }"
+  [[ $owner == "$EUID" && $mode =~ ^[0-7]+$ ]] || return 1
+  [[ ${#mode} -gt 3 ]] && mode="${mode: -3}"
+  [[ $mode == 700 ]] && return 0
   chmod 0700 "$RUN_DIR" 2>/dev/null || return 1
-  ! group_or_world_writable "$RUN_DIR"
+  stat_out="$(stat -c '%u %a' -- "$RUN_DIR" 2>/dev/null)" || return 1
+  owner="${stat_out%% *}"
+  mode="${stat_out#* }"
+  [[ $owner == "$EUID" && $mode =~ ^[0-7]+$ ]] || return 1
+  [[ ${#mode} -gt 3 ]] && mode="${mode: -3}"
+  [[ $((8#$mode & 8#022)) -eq 0 ]]
 }
 
 append_log() {
@@ -201,11 +211,11 @@ valid_uuid() {
 find_active_ap() {
   AP_IFACE=''
   AP_STATE=''
-  local device type state uuid devices
-  devices="$(nmcli -t -f DEVICE,TYPE,STATE,CON-UUID device status 2>/dev/null)" || return 2
   PROFILE_UUID=''
   [[ -f $PROFILE_FILE ]] && IFS= read -r PROFILE_UUID <"$PROFILE_FILE" || true
   valid_uuid "$PROFILE_UUID" || return 1
+  local device type state uuid devices
+  devices="$(nmcli -t -f DEVICE,TYPE,STATE,CON-UUID device status 2>/dev/null)" || return 2
   while IFS=: read -r device type state uuid; do
     [[ $type == wifi && $uuid == "$PROFILE_UUID" ]] || continue
     valid_iface "$device" || continue
@@ -409,7 +419,6 @@ start_nm() {
     need iptables-restore
   fi
   need python3
-  bindings_available || die "$(fmt_error "NetworkManager Python bindings are missing" "Install them with yay -S --needed python-gobject")"
 
   if find_active_ap; then
     die "A NetworkManager hotspot is already running on $AP_IFACE"
@@ -441,11 +450,15 @@ start_nm() {
   link="$(iw dev "$wifi" link 2>/dev/null)" || die "Could not verify Wi-Fi adapter state"
   valid_uuid "$PROFILE_UUID" || PROFILE_UUID=''
   if (( firewall )); then
-    configure_dispatcher "$wifi" "$default_upstream" "$consent"
+    if ! dispatcher_current "$wifi" "$default_upstream"; then
+      # Avoid prompting for firewall setup when PyGObject/libnm bindings are absent.
+      bindings_available || die "$(fmt_error "NetworkManager Python bindings are missing" "Install them with yay -S --needed python-gobject")"
+      configure_dispatcher "$wifi" "$default_upstream" "$consent" 1
+    fi
   fi
   if valid_uuid "$PROFILE_UUID"; then
     profiles="$(nmcli -t -f UUID connection show)" || die "Cannot inspect NetworkManager profiles"
-    if grep -Fxq -- "$PROFILE_UUID" <<<"$profiles"; then
+    if [[ $'\n'$profiles$'\n' == *$'\n'$PROFILE_UUID$'\n'* ]]; then
       nmcli connection delete uuid "$PROFILE_UUID" >>"$LOG_FILE" 2>&1 || {
         fail_start "$password" "start: delete previous profile failed" "Could not replace the previous hotspot profile"
         return 1
@@ -524,16 +537,24 @@ legacy_rule() {
   pkexec --user root "${cmd[@]}" >>"$LOG_FILE" 2>&1
 }
 
-configure_dispatcher() {
-  local wifi="$1" upstream="$2" consent="$3" rc expected
-  if [[ -z $PROFILE_UUID && $consent == "$wifi/$upstream" ]]; then
-    read -r PROFILE_UUID </proc/sys/kernel/random/uuid || die "Cannot allocate profile UUID"
-    printf '%s\n' "$PROFILE_UUID" >"$PROFILE_FILE" || die "Cannot record profile UUID"
-  fi
+dispatcher_current() {
+  local wifi="$1" upstream="$2" expected
   if [[ -n $PROFILE_UUID && -f $DISPATCHER && ! -L $DISPATCHER &&
         $(stat -c '%u:%a' "$DISPATCHER") == 0:755 ]]; then
     expected="OMASPOT2 $UID $wifi $upstream $PROFILE_UUID"
     "$DISPATCHER" --verify "$expected" "$BACKEND_DIR" >>"$LOG_FILE" 2>&1 && return 0
+  fi
+  return 1
+}
+
+configure_dispatcher() {
+  local wifi="$1" upstream="$2" consent="$3" skip_verify="${4:-0}" rc
+  if [[ -z $PROFILE_UUID && $consent == "$wifi/$upstream" ]]; then
+    read -r PROFILE_UUID </proc/sys/kernel/random/uuid || die "Cannot allocate profile UUID"
+    printf '%s\n' "$PROFILE_UUID" >"$PROFILE_FILE" || die "Cannot record profile UUID"
+  fi
+  if [[ $skip_verify != 1 ]] && dispatcher_current "$wifi" "$upstream"; then
+    return 0
   fi
   if [[ $consent != "$wifi/$upstream" ]]; then
     printf '%s/%s\n' "$wifi" "$upstream"
@@ -670,14 +691,7 @@ valid_hostname() {
 }
 
 valid_ipv4() {
-  [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
-  local octet
-  local -a octets=()
-  IFS='.' read -r -a octets <<<"$1"
-  for octet in "${octets[@]}"; do
-    [ "${#octet}" -le 3 ] || return 1
-    [ "$octet" -ge 0 ] && [ "$octet" -le 255 ] || return 1
-  done
+  [[ $1 =~ ^((25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$ ]]
 }
 
 # Connected devices only, from the kernel station table (unprivileged),
@@ -692,8 +706,7 @@ clients() {
 
 scan_clients() {
   local iface="$AP_IFACE"
-  local station_word mac key neigh_line neigh_ip neigh_mac field_i _rest
-  local -a neigh_words=()
+  local station_word mac key neigh_ip neigh_mac _rest
   declare -A associated=() neigh=()
 
   # A failed station query must never count as an empty hotspot.
@@ -721,22 +734,18 @@ scan_clients() {
   fi
 
   if command -v ip >/dev/null 2>&1; then
-    while IFS= read -r neigh_line; do
-      read -r -a neigh_words <<<"$neigh_line"
-      [ "${#neigh_words[@]}" -ge 3 ] || continue
-      neigh_ip="${neigh_words[0]}"
-      neigh_mac=''
-      for ((field_i = 0; field_i + 1 < ${#neigh_words[@]}; field_i++)); do
-        if [ "${neigh_words[field_i]}" = lladdr ]; then
-          neigh_mac="${neigh_words[field_i + 1]}"
-          break
-        fi
-      done
-      valid_mac "${neigh_mac:-}" || continue
+    while read -r neigh_ip _rest; do
+      [[ -n $_rest ]] || continue
+      _rest=" ${_rest//$'\t'/ } "
+      [[ $_rest == *" lladdr "* ]] || continue
+      neigh_mac="${_rest#* lladdr }"
+      neigh_mac="${neigh_mac#"${neigh_mac%%[! ]*}"}"
+      neigh_mac="${neigh_mac%% *}"
+      valid_mac "$neigh_mac" || continue
       [[ -n ${associated[${neigh_mac,,}]:-} ]] || continue
       valid_ipv4 "$neigh_ip" || continue
       neigh["${neigh_mac,,}"]="$neigh_ip"
-    done < <(ip neigh show dev "$iface" 2>/dev/null)
+    done < <(ip -4 neigh show dev "$iface" 2>/dev/null)
   fi
 
   # The panel supplies the previous full snapshot for at most one minute.
@@ -756,12 +765,17 @@ scan_clients() {
     valid_ipv4 "$gw" || gw=''
   fi
 
-  local -a ordered=()
-  if (( ${#associated[@]} == 1 )); then
-    ordered=("${!associated[@]}")
-  else
-    mapfile -t ordered < <(printf '%s\n' "${!associated[@]}" | sort)
-  fi
+  local -a ordered=("${!associated[@]}")
+  local i j cur
+  for ((i = 1; i < ${#ordered[@]}; i++)); do
+    cur="${ordered[i]}"
+    j=$((i - 1))
+    while ((j >= 0)) && [[ ${ordered[j]} > "$cur" ]]; do
+      ordered[j + 1]="${ordered[j]}"
+      ((j--))
+    done
+    ordered[j + 1]="$cur"
+  done
   # Slow reverse DNS must not hold up the next status check indefinitely.
   local deadline=$((SECONDS + 2))
   for key in "${ordered[@]}"; do
