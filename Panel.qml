@@ -145,7 +145,6 @@ Panel {
   property string lastSavedText: ""
   // Last raw results, so an unchanged poll result never resets a model.
   property string lastClientsRaw: ""
-  property string lastUpstreamOptionsJson: ""
   // The credentials the current QR code was drawn for ("ssid\0password").
   property string qrFor: ""
 
@@ -165,7 +164,7 @@ Panel {
 
   function open() {
     root.controller.show()
-    Qt.callLater(function() { if (root.opened) keyCatcher.forceActiveFocus() })
+    Qt.callLater(function() { if (root.opened && panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   }
 
   function dismissApproval() {
@@ -270,9 +269,8 @@ Panel {
   // in the icon slot; without it the card falls back to the letter "O".
   // Errors use the same alert glyph as the flyout banner.
   function notify(summary, body, glyph, expireMs, urgency) {
-    notifyProc.command = ["notify-send", "--expire-time=" + expireMs, "--urgency=" + urgency,
-      "--app-name=Omaspot", "--hint=string:omarchy-glyph:" + glyph, "--", Model.displayText(summary), Model.displayText(body)]
-    notifyProc.running = true
+    Quickshell.execDetached(["notify-send", "--expire-time=" + expireMs, "--urgency=" + urgency,
+      "--app-name=Omaspot", "--hint=string:omarchy-glyph:" + glyph, "--", Model.displayText(summary), Model.displayText(body)])
   }
 
   function clearError() {
@@ -330,10 +328,11 @@ Panel {
     statusProc.scanStarted = Date.now()
     statusProc.brief = !opened
     // A cache hit must never extend the original one-minute window.
-    var useCache = opened && scanAvailable && lastClientsRaw.length < 65536
+    var hasCachedClients = connectedCount > 0 && lastClientsRaw.length < 65536
+    var useCache = opened && scanAvailable && hasCachedClients
       && statusProc.scanStarted < statusProc.cacheUntil
     statusProc.environment = { OMASPOT_CLIENT_CACHE: useCache ? lastClientsRaw : "" }
-    if (!useCache) statusProc.cacheUntil = opened ? statusProc.scanStarted + 60000 : 0
+    if (!useCache) statusProc.cacheUntil = opened && connectedCount > 0 ? statusProc.scanStarted + 60000 : 0
     statusProc.running = true
   }
 
@@ -358,6 +357,7 @@ Panel {
       lastClientsRaw = raw
       connectedDevices = clients || []
     }
+    if (connectedCount === 0) statusProc.cacheUntil = 0
     // Decide only after this scan completes. A device joining at the deadline
     // wins, and lost visibility starts a fresh grace period.
     if (!scanAvailable || connectedCount > 0) lastDeviceSeenMs = Date.now()
@@ -464,9 +464,12 @@ Panel {
       }
       if (!found) options.push({ value: upstream, label: strings.t("network.unavailable").arg(upstream) })
     }
-    var optionsJson = JSON.stringify(options)
-    if (optionsJson === lastUpstreamOptionsJson) return
-    lastUpstreamOptionsJson = optionsJson
+    var same = options.length === upstreamOptions.length
+    for (var k = 0; same && k < options.length; k++) {
+      if (options[k].value !== upstreamOptions[k].value ||
+          options[k].label !== upstreamOptions[k].label) same = false
+    }
+    if (same) return
     upstreamOptions = options
   }
 
@@ -594,16 +597,17 @@ Panel {
   }
 
   function replaceFieldText(field, start, end, insertion) {
-    if (!field || !root.opened || !root.settingsEditable) return false
-    var isChannel = field === channelField
-    var limit = isChannel ? 3 : field === ssidField ? 32 : 63
+    var ui = panel.loadedContent
+    if (!field || !ui || !root.opened || !root.settingsEditable) return false
+    var isChannel = field === ui.channelField
+    var limit = isChannel ? 3 : field === ui.ssidField ? 32 : 63
     var result = Model.replaceTextRange(field.text, start, end, insertion, limit, isChannel)
     if (result === null) return false
 
-    if (!isChannel && field !== ssidField && field !== passwordField) return false
+    if (!isChannel && field !== ui.ssidField && field !== ui.passwordField) return false
     if (result.text !== field.text) {
       if (isChannel) channel = result.text
-      else if (field === ssidField) ssid = result.text
+      else if (field === ui.ssidField) ssid = result.text
       else password = result.text
       requestSaveState()
     }
@@ -723,6 +727,7 @@ Panel {
 
   FileView {
     id: stateFile
+    property bool initAttempted: false
     path: ""
     watchChanges: false
     atomicWrites: true
@@ -731,7 +736,14 @@ Panel {
       root.loadState(text())
       secureStatePermissionTimer.restart()
     }
-    onLoadFailed: root.showError(strings.t("error.settings"))
+    onLoadFailed: function(error) {
+      if (!initAttempted && error === FileViewError.FileNotFound) {
+        initAttempted = true
+        ensureStateDir.running = true
+      } else {
+        root.showError(strings.t("error.settings"))
+      }
+    }
     onSaved: secureStatePermissionTimer.restart()
     onSaveFailed: {
       // Do not let the write cache suppress the next save attempt.
@@ -745,7 +757,7 @@ Panel {
     // Create the file privately before FileView performs its first atomic save.
     command: ["bash", "-c", 'umask 077; mkdir -p -- "$1" && { test -f "$2" || (set -C; printf "{}" >"$2"); }', "omaspot", root.stateDir, root.statePath]
     onExited: function(code) {
-      if (code === 0) stateFile.path = root.statePath
+      if (code === 0) stateFile.reload()
       else root.showError(strings.t("error.settings"))
     }
   }
@@ -894,8 +906,6 @@ Panel {
     }
   }
 
-  Process { id: notifyProc }
-
   // This process exists only during an explicit paste. Its bounded output is
   // discarded with the process object as soon as the paste finishes.
   Component {
@@ -965,18 +975,6 @@ Panel {
   }
   Timer { id: saveTimer; interval: 400; repeat: false; onTriggered: root.saveState() }
   Timer { id: qrTimer; interval: 220; repeat: false; onTriggered: root.generateQr() }
-  // Self-healing repaint: a paint requested before the Canvas/window was
-  // ready can be consumed without drawing (observed on the first turn-on
-  // after boot), leaving a blank tile until the flyout was reopened.
-  // While a ready QR is unpainted, ask again periodically; paintedOk
-  // stops the loop as soon as one paint actually draws.
-  Timer {
-    id: qrRepaintTimer
-    interval: 300
-    repeat: true
-    running: qrPaint.drawable && !qrPaint.paintedOk
-    onTriggered: qrPaint.requestPaint()
-  }
   Timer {
     id: secureStatePermissionTimer
     interval: 50
@@ -991,7 +989,7 @@ Panel {
   Component.onCompleted: {
     injectBar()
     watchDevices = true
-    ensureStateDir.running = true
+    stateFile.path = root.statePath
     refreshStatus()
   }
 
@@ -1058,21 +1056,43 @@ Panel {
     owner: root.hostWidget || root
     bar: root.bar
     open: root.opened
-    focusTarget: keyCatcher
+    focusTarget: panel.loadedContent
     // A touch wider than the built-in network panel's 380px, for the
     // larger type and the QR card beside its details.
     contentWidth: panel.fittedContentWidth(Style.space(400))
-    contentHeight: panel.fittedContentHeight(content.implicitHeight)
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
-    PanelKeyCatcher {
+    // Lazy content keeps the popup's widgets, Canvas, ListView and timers out
+    // of memory on shell startup until the panel is opened for the first time.
+    content: PanelKeyCatcher {
       id: keyCatcher
+      property alias deviceList: deviceList
+      property alias qrPaint: qrPaint
+      property alias qrRepaintTimer: qrRepaintTimer
+      property alias ssidField: ssidField
+      property alias passwordField: passwordField
+      property alias channelField: channelField
+      property alias contentColumn: content
+      implicitHeight: content.implicitHeight
       anchors.fill: parent
       blocked: ssidField.activeFocus || passwordField.activeFocus || channelField.activeFocus || upstreamDropdown.popupOpen
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
-    }
 
-    Column {
+      // Self-healing repaint: a paint requested before the Canvas/window was
+      // ready can be consumed without drawing (observed on the first turn-on
+      // after boot), leaving a blank tile until the flyout was reopened.
+      // While a ready QR is unpainted, ask again periodically; paintedOk
+      // stops the loop as soon as one paint actually draws.
+      Timer {
+        id: qrRepaintTimer
+        interval: 300
+        repeat: true
+        running: qrPaint.drawable && !qrPaint.paintedOk
+        onTriggered: qrPaint.requestPaint()
+      }
+
+      Column {
       id: content
       width: parent.width
       spacing: Style.space(12)
@@ -1265,11 +1285,15 @@ Panel {
                 var ctx = getContext("2d")
                 if (!ctx) return
                 ctx.clearRect(0, 0, width, height)
-                ctx.fillStyle = "#111111"
                 var runs = root.qrRuns
-                var unit = moduleSize
-                for (var i = 0; i < runs.length; i += 3)
-                  ctx.fillRect(runs[i] * unit, runs[i + 1] * unit, runs[i + 2] * unit, unit)
+                if (runs.length > 0) {
+                  ctx.fillStyle = "#111111"
+                  ctx.beginPath()
+                  var unit = moduleSize
+                  for (var i = 0; i < runs.length; i += 3)
+                    ctx.rect(runs[i] * unit, runs[i + 1] * unit, runs[i + 2] * unit, unit)
+                  ctx.fill()
+                }
                 paintedOk = runs.length > 0
               }
             }
@@ -1761,6 +1785,7 @@ Panel {
         fontSize: root.fontCaption
         text: strings.t("integration.manage")
         onClicked: root.confirmRemoval = true
+      }
       }
     }
   }

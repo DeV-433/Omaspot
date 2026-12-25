@@ -8,7 +8,7 @@ cp -r manifest.json *.qml Model.js i18n backend "$tmp/"
 sed -i '/^command_name=/a [[ $command_name == generate-key ]] || exit 1' "$tmp/backend/omaspotctl"
 sed -i -e 's|Quickshell.env("HOME") + "/.local/state/omarchy/settings"|String(Qt.resolvedUrl(".")).slice(7)|' \
   -e '/^    watchDevices = true$/d' \
-  -e 's/^    ensureStateDir.running = true$/    root.quickStart(); if (root.busy) throw Error("Started before settings loaded"); ensureStateDir.running = true/' \
+  -e 's/^    stateFile\.path = root\.statePath$/    root.quickStart(); if (root.busy) throw Error("Started before settings loaded"); stateFile.path = root.statePath/' \
   -e '/^  Component.onCompleted: {/,/^  }/s/^    refreshStatus()$/    verify.start()/' \
   -e '$d' "$tmp/Panel.qml"
 cat >>"$tmp/Panel.qml" <<'QML'

@@ -155,7 +155,7 @@ Rectangle {
       ShapePath {
         fillColor: "transparent"
         strokeColor: mark.live || mark.busy ? mark.signalColor : mark.ink
-        strokeWidth: !mark.live ? 4 : [6, 4, 3.5, 3][mark.count]
+        strokeWidth: !mark.live ? 4 : mark.count === 0 ? 6 : mark.count === 1 ? 4 : mark.count === 2 ? 3.5 : 3
         capStyle: ShapePath.RoundCap
         PathSvg {
           path: mark.busy ? "M10 14 L14 10"

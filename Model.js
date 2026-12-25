@@ -41,9 +41,16 @@ function parseState(raw) {
   return result
 }
 
+var IPV4_RE = /^((25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$/
+
+function stripCr(raw) {
+  var text = String(raw || "")
+  return text.indexOf("\r") >= 0 ? text.replace(/\r/g, "") : text
+}
+
 function parseStatus(raw) {
   // Keep the trailing newline: a truncated "stations=0" is not an empty scan.
-  var text = String(raw || "").replace(/\r/g, "")
+  var text = stripCr(raw)
   var boundary = text.indexOf("\n")
   var line = boundary < 0 ? text : text.slice(0, boundary)
   var tail = boundary < 0 ? "" : text.slice(boundary + 1)
@@ -143,7 +150,7 @@ function parseInterfaces(raw) {
 function parseAsciiQr(raw) {
   // qrencode ASCII uses two characters per module, including the quiet zone.
   // Store flat x, y, width triples for the canvas without intermediate bitmaps.
-  var lines = String(raw || "").replace(/\r/g, "").split("\n")
+  var lines = stripCr(raw).split("\n")
   if (lines[lines.length - 1] === "") lines.pop()
   var size = lines.length
   var invalid = { runs: [], size: 0 }
@@ -189,7 +196,7 @@ function parseClients(raw, strict) {
   // Backend protocol: one device per line, tab separated, as
   // mac, ip, hostname, state. Every field is re-validated here so a malformed
   // or spoofed backend response still cannot put unexpected text in the flyout.
-  var lines = String(raw || "").replace(/\r/g, "").split("\n")
+  var lines = stripCr(raw).split("\n")
   var result = []
   var seen = {}
   for (var i = 0; i < lines.length; i++) {
@@ -208,8 +215,7 @@ function parseClients(raw, strict) {
     }
     seen[mac] = true
 
-    if (ip !== "*" && (!/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(ip) ||
-        ip.split(".").some(function(part) { return Number(part) > 255 }))) ip = "*"
+    if (ip !== "*" && !IPV4_RE.test(ip)) ip = "*"
     // No usable name (common with phones that hide their real address): label
     // it by the end of its MAC rather than showing the whole address.
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) name = "Device " + mac.slice(-5).toUpperCase()
@@ -225,7 +231,7 @@ function parseClients(raw, strict) {
 // flyout uses this only to decide whether the "names need dnsmasq" hint
 // belongs by the device list; it never gates the hotspot itself.
 function dnsmasqMissing(raw) {
-  var lines = String(raw || "").replace(/\r/g, "").split("\n")
+  var lines = stripCr(raw).split("\n")
   for (var i = 0; i < lines.length; i++) {
     var fields = lines[i].split("\t")
     if (fields[0] === "missing" && fields[1] === "dnsmasq") return true

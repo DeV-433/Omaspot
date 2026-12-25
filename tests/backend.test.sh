@@ -53,9 +53,9 @@ row=$'aa:bb:cc:dd:ee:ff\t*\t*\tconnected'
 cat > "$tmp/ip" <<'MOCK'
 #!/bin/bash
 echo ip >> "$HOME/calls"
-case "$1" in
-  neigh) echo '10.42.0.9 lladdr aa:bb:cc:dd:ee:ff REACHABLE' ;;
-  -4) echo '2: wlan0 inet 10.42.0.1/24 scope global wlan0' ;;
+case "$*" in
+  *neigh*) echo '10.42.0.9 lladdr aa:bb:cc:dd:ee:ff REACHABLE' ;;
+  "-4 -o addr"*) echo '2: wlan0 inet 10.42.0.1/24 scope global wlan0' ;;
 esac
 MOCK
 cat > "$tmp/dig" <<'MOCK'
@@ -145,6 +145,33 @@ printf '%s\n' '#!/bin/bash' 'echo running' >"$tmp/systemctl"
 chmod +x "$tmp/systemctl"
 [[ $(backend/omaspotctl status) == inactive* ]]
 [[ ! -f "$ACTIVE_MARKER" ]]
+
+# Missing profile-uuid skips nmcli completely on status polls.
+rm -f "$HOME/.local/state/omarchy/settings/omaspot/profile-uuid"
+: >"$tmp/queries"
+[[ $(backend/omaspotctl status --brief) == inactive* ]]
+[[ ! -s "$tmp/queries" ]]
+echo 11111111-1111-4111-8111-111111111111 > "$HOME/.local/state/omarchy/settings/omaspot/profile-uuid"
+
+# Multi-station output is sorted in pure bash, and auto_upstream_interface handles tabs/spaces.
+(
+  AP_IFACE=wlan0
+  iw() {
+    printf 'Station CC:00:00:00:00:03 (on wlan0)\nStation AA:00:00:00:00:01 (on wlan0)\nStation BB:00:00:00:00:02 (on wlan0)\n'
+  }
+  ip() {
+    if [[ $* == *"route get"* ]]; then printf '1.1.1.1\tdev\t eth0  src 10.0.0.1\n'
+    elif [[ $* == *neigh* ]]; then printf '10.42.0.11 dev wlan0 lladdr BB:00:00:00:00:02 REACHABLE\n10.42.0.9 FAILED\n'; fi
+  }
+  sort() { echo "unexpected sort invocation" >&2; exit 1; }
+  awk() { echo "unexpected awk invocation" >&2; exit 1; }
+  [[ $(auto_upstream_interface) == eth0 ]]
+  out=$(scan_clients --snapshot)
+  [[ $out == $'stations=3\naa:00:00:00:00:01\t*\t*\tconnected\nbb:00:00:00:00:02\t10.42.0.11\t*\tconnected\ncc:00:00:00:00:03\t*\t*\tconnected' ]]
+  chmod() { echo "unexpected chmod invocation" >&2; exit 1; }
+  secure_run_dir
+  secure_run_dir
+)
 
 # Check the literal Wi-Fi payload without logging credentials or invoking a radio.
 printf '#!/bin/bash\ncat\n' >"$tmp/qrencode"
