@@ -69,6 +69,13 @@ cat >>"$tmp/Panel.qml" <<'QML'
     collect(ui.contentColumn)
     if (buttons.length !== 7 || buttons.some(b => b.enabled) || ui.ssidField.enabled ||
         replaceFieldText(ui.ssidField, 0, 0, "x")) throw Error("Settings unlocked on active hotspot")
+    const colors = Commons.Color
+    const saved = colors.shellValues
+    // Exercise an inverted popup while locked and again when editing.
+    colors.shellValues = { "bar.text": "#fff6e4", "popups.text": "#002731", "popups.background": "#fff6e4" }
+    Style.applyShellValues(colors.shellValues)
+    if (String(foreground) !== "#002731" || contrast(ui.ssidField.color, surface) < 4.5)
+      throw Error("Locked settings lost popup contrast")
     status = "inactive"
     if (buttons.some(b => !b.enabled || !b.visible || !b.width || !b.height))
       throw Error("Missing settings choice")
@@ -76,8 +83,28 @@ cat >>"$tmp/Panel.qml" <<'QML'
     buttons[3].clicked()
     buttons[5].clicked()
     if (band !== "5" || channel !== "149" || !ui.channelField.visible || idleShutdown !== "15" ||
-        !buttons[1].selected || !buttons[3].selected || !buttons[5].selected)
+        !buttons[1].chosen || !buttons[3].chosen || !buttons[5].chosen)
       throw Error("Settings selection failed")
+    if (buttons.some(b => String(b.foreground) !== "#002731" || b.selected !== (b.chosen && useSelectedStyle)))
+      throw Error("Choice ignored popup colors or selection")
+    for (const field of [ui.ssidField, ui.channelField, ui.passwordField]) {
+      if (String(field.color) !== "#002731" || contrast(field.placeholderTextColor, surface) < 4.5)
+        throw Error("Faint form text")
+    }
+    // A selected control can have a separate background from the popup.
+    colors.shellValues = { "popups.text": "#ffffff", "popups.background": "#101010",
+      "controls.selected-color": "#ffffff", "controls.selected-background": "#ffffff",
+      "controls.field-background": "#101010", "controls.selection-color": "#ffffff",
+      "controls.selection-fill-alpha": "1" }
+    Style.applyShellValues(colors.shellValues)
+    if (buttons[1].selected || !buttons[1].chosen || !buttons[1].children.some(c => c.visible && c.objectName === "choiceUnderline"))
+      throw Error("Missing fallback for unreadable selected choice")
+    if (contrast(ui.ssidField.selectedTextColor, ui.ssidField.selectionColor) < 4.5)
+      throw Error("Unreadable selected field text")
+    if (String(ui.ssidField.color) !== "#ffffff" || contrast(muted, cardSurface) < 4.5)
+      throw Error("Controls did not follow the dark popup")
+    colors.shellValues = saved
+    Style.applyShellValues(saved)
     saveTimer.stop()
     if (replaceFieldText(ui.channelField, 0, 3, "abc") || saveTimer.running)
       throw Error("Saved invalid channel")

@@ -86,17 +86,49 @@ Panel {
   readonly property int fontBody: Style.font.body + fontStep
   readonly property int fontSubtitle: Style.font.subtitle + fontStep
   readonly property int fontHeadline: Style.font.title + 3
-  // Field labels match the kit's Dropdown label; hairline is a quiet rule
-  // that does not compete with the theme's (often bright) popup border.
-  readonly property color labelColor: Qt.darker(foreground, 1.4)
-  readonly property color hairline: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
-  // The kit's controls look the same enabled or not, so settings that are
-  // locked while the hotspot runs are dimmed to read as locked.
-  property real settingsOpacity: settingsEditable ? 1 : 0.72
-  Behavior on settingsOpacity {
-    enabled: root.opened
-    NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+
+  // Popup text and bar text may be opposites. Prefer the popup role, then
+  // the palette foreground, before adjusting a theme with two faint inks.
+  readonly property color surface: Util.alpha(Commons.Color.popups.background, 1)
+  function contrast(a, b) {
+    const x = Util.luminance(a) + 0.05, y = Util.luminance(b) + 0.05
+    return Math.max(x / y, y / x)
   }
+  function readable(base, fallback, background) {
+    for (let step = 0; step < 10; step++) {
+      const text = step === 0 ? base : Util.mix(base, fallback, step / 10)
+      if (contrast(text, background) >= 4.5 && contrast(text, surface) >= 4.5) return text
+    }
+    return fallback
+  }
+  readonly property color foreground: {
+    const text = Commons.Color.popups.text
+    if (text.a === 1 && contrast(text, surface) >= 4.5) return text
+    if (contrast(Commons.Color.foreground, surface) >= 4.5) return Commons.Color.foreground
+    const black = Qt.color("black"), white = Qt.color("white")
+    const edge = contrast(black, surface) > contrast(white, surface) ? black : white
+    return readable(Util.alpha(text, 1), edge, surface)
+  }
+  // Allow for the tinted card, chips and QR placeholder behind small text.
+  readonly property color cardSurface: Util.mix(surface, foreground, 0.10)
+  readonly property color muted: readable(Commons.Color.muted, foreground, cardSurface)
+  readonly property color accentTint: readable(Commons.Color.accent, foreground,
+    Util.mix(surface, Commons.Color.accent, 0.12))
+  readonly property color errorTint: readable(Commons.Color.urgent, foreground,
+    Util.mix(surface, Commons.Color.urgent, 0.10))
+  readonly property color hairline: Util.alpha(foreground, 0.12)
+
+  // Keep locked controls legible by dimming only their text, leaving the
+  // selected choice, its background and the lock notice at full contrast.
+  readonly property color settingsText: settingsEditable ? foreground : muted
+  readonly property bool useSelectedStyle: {
+    const text = Style.selectedStateColor(foreground, accentTint)
+    const custom = Commons.Color.controlFill("selected")
+    const fills = custom ? custom.colors : [Style.selectedFillFor(foreground, accentTint)]
+    const group = Util.mix(surface, foreground, 0.04)
+    return fills.every(fill => contrast(text, Util.mix(group, fill, fill.a)) >= 4.5)
+  }
+
   property string ssid: "Omaspot"
   property string password: ""
   property string band: "2.4"
@@ -158,9 +190,6 @@ Panel {
   readonly property string statusLabel: status === "active" ? strings.t("ui.active")
     : status === "starting" ? strings.t("ui.starting.progress")
     : status === "stopping" ? strings.t("ui.stopping.progress") : strings.t("ui.inactive")
-  // The flyout sits on the popup surface, not the bar. The bar's text color can
-  // be dark (a transparent bar over a light wallpaper), which vanishes here.
-  readonly property color foreground: Commons.Color.popups.text
 
   function open() {
     root.controller.show()
@@ -1002,11 +1031,11 @@ Panel {
     textFormat: Text.PlainText
     font.family: Style.font.family
     font.pixelSize: root.fontCaption
-    color: Commons.Color.muted
+    color: root.muted
   }
 
   component FieldLabel: PanelText {
-    color: root.labelColor
+    color: root.foreground
     font.bold: true
   }
 
@@ -1016,7 +1045,6 @@ Panel {
   }
 
   component SettingsRow: Row {
-    opacity: root.settingsOpacity
     width: parent.width
     spacing: Style.space(10)
   }
@@ -1037,13 +1065,51 @@ Panel {
     }
   }
 
-  component Choice: Button {
+  component PopupButton: Button {
+    foreground: root.foreground
+    accent: root.accentTint
+  }
+
+  component Choice: PopupButton {
+    id: choice
+    required property bool chosen
+    selected: chosen && root.useSelectedStyle
+    foreground: chosen ? root.foreground : root.settingsText
+    // Button forces selected text to the theme's selected color. If it
+    // disappears on that fill, mark the current choice with an underline.
+    Rectangle {
+      objectName: "choiceUnderline"
+      visible: choice.chosen && !choice.selected
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(2)
+      width: parent.width - Style.space(12)
+      height: Style.space(2)
+      color: root.accentTint
+    }
+
     fontSize: root.fontBody
     enabled: root.opened && root.settingsEditable
   }
 
   component SettingField: TextField {
     id: field
+    foreground: root.settingsText
+    accent: root.accentTint
+    placeholderTextColor: root.muted
+    // Keep the shell highlight where it works. Otherwise reverse the popup
+    // colors so selected channel digits, names and password dots stay visible.
+    readonly property color highlight: Style.selectionFillFor(foreground, accent)
+    readonly property bool invertSelection: {
+      const custom = Commons.Color.controlFill("field")
+      const fills = custom ? custom.colors : [Style.focusFillFor(foreground, accent)]
+      return fills.some(fill => {
+        const base = Util.mix(root.surface, fill, fill.a)
+        return root.contrast(foreground, Util.mix(base, highlight, highlight.a)) < 4.5
+      })
+    }
+    selectionTint: invertSelection ? root.foreground : highlight
+    selectedTextColor: invertSelection ? root.surface : foreground
     font.pixelSize: root.fontBody
     enabled: root.opened && root.settingsEditable
     readOnly: true
@@ -1115,7 +1181,7 @@ Panel {
             : root.busy ? "busy" : "off"
           clients: root.connectedCount
           ink: root.foreground
-          signalColor: Commons.Color.accent
+          signalColor: root.accentTint
           opacity: root.hotspotActive || root.busy ? 1.0 : 0.85
           flyout: true
           motionEnabled: root.opened
@@ -1156,7 +1222,7 @@ Panel {
             width: parent.width
             textFormat: Text.PlainText
             text: root.heroMeta.toUpperCase()
-            color: root.labelColor
+            color: root.foreground
             elide: Text.ElideRight
             font.family: root.bar ? root.bar.fontFamily : Style.font.family
             font.pixelSize: root.fontCaption
@@ -1173,7 +1239,7 @@ Panel {
           busy: root.busy
           enabled: !root.busy && !root.confirming && !removal.running
           foreground: root.foreground
-          accent: Commons.Color.accent
+          accent: root.accentTint
           onToggled: root.toggleHotspot()
         }
       }
@@ -1202,11 +1268,11 @@ Panel {
         }
         Row {
           spacing: Style.space(8)
-          Button {
+          PopupButton {
             text: strings.t("integration.cancel")
             onClicked: root.dismissApproval()
           }
-          Button {
+          PopupButton {
             text: root.confirmRemoval ? strings.t("integration.remove")
               : root.integrationInstalled ? strings.t("integration.update") : strings.t("integration.install")
             onClicked: root.acceptApproval()
@@ -1223,7 +1289,7 @@ Panel {
         radius: Style.cornerRadius
         color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.035)
         border.color: root.hotspotActive
-          ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45)
+          ? Util.alpha(root.accentTint, 0.45)
           : root.hairline
         border.width: Math.max(1, Style.space(1))
         Behavior on border.color { enabled: root.opened; ColorAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
@@ -1326,13 +1392,12 @@ Panel {
               text: root.hotspotActive ? strings.t("ui.generating.progress") : root.busy ? root.statusLabel : strings.t("ui.off")
             }
           }
-          Button {
+          PopupButton {
             anchors.centerIn: parent
             visible: root.hotspotActive && root.qrFailed
             text: strings.t("ui.retry.qr.code")
             iconText: "\u{f0450}"
             bordered: true
-            foreground: root.foreground
             fontSize: root.fontBodySmall
             onClicked: root.generateQr()
           }
@@ -1351,9 +1416,9 @@ Panel {
             width: parent.width
             spacing: Style.space(2)
             PanelSectionHeader {
+              color: root.foreground
               fontSize: root.fontCaption
               text: strings.t("ui.network")
-              foreground: root.foreground
             }
             Text {
               width: parent.width
@@ -1383,7 +1448,6 @@ Panel {
                   anchors.centerIn: parent
                   text: modelData
                   color: root.foreground
-                  opacity: 0.85
                 }
               }
             }
@@ -1408,8 +1472,8 @@ Panel {
         width: parent.width
         height: errorInner.implicitHeight + Style.space(24)
         radius: Style.cornerRadius
-        color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.10)
-        border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.40)
+        color: Util.alpha(Commons.Color.urgent, 0.10)
+        border.color: Util.alpha(root.errorTint, 0.40)
         border.width: Math.max(1, Style.space(1))
         // Entrance only: confirms the failure without jumping into place.
         opacity: visible ? 1 : 0
@@ -1425,7 +1489,7 @@ Panel {
           anchors.margins: Style.space(10)
           width: Style.space(3)
           radius: width / 2
-          color: Commons.Color.urgent
+          color: root.errorTint
         }
 
         Column {
@@ -1444,7 +1508,7 @@ Panel {
             PanelText {
               id: errorIcon
               text: "\u{f0028}"
-              color: Commons.Color.urgent
+              color: root.errorTint
               font.pixelSize: root.fontBody
             }
             PanelText {
@@ -1468,7 +1532,7 @@ Panel {
             // reads as hidden, so the button cannot decide this for its parent.
             visible: root.errorReport !== "" && root.errorMessage !== ""
             height: visible ? copyLogButton.height + Style.space(6) : 0
-            Button {
+            PopupButton {
               id: copyLogButton
               anchors.bottom: parent.bottom
               bordered: true
@@ -1481,7 +1545,7 @@ Panel {
           }
         }
 
-        Button {
+        PopupButton {
           fontSize: root.fontBody
           id: errorClose
           anchors.top: parent.top
@@ -1489,7 +1553,7 @@ Panel {
           anchors.margins: Style.space(6)
           iconText: "\u{f0156}"
           tooltipText: strings.t("ui.dismiss")
-          foreground: Commons.Color.muted
+          foreground: root.muted
           onClicked: root.clearError()
         }
       }
@@ -1508,9 +1572,9 @@ Panel {
         Row {
           spacing: Style.space(8)
           PanelSectionHeader {
+            color: root.foreground
             fontSize: root.fontCaption
             text: strings.t("ui.connected.devices")
-            foreground: root.foreground
           }
           PanelText {
             visible: root.namesNeedDnsmasq
@@ -1524,7 +1588,7 @@ Panel {
             width: countText.implicitWidth + Style.space(12)
             height: countText.implicitHeight + Style.space(2)
             radius: height / 2
-            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+            color: Util.alpha(Commons.Color.accent, 0.12)
             // A small pop when the count changes: someone joined or left.
             SequentialAnimation {
               id: badgePop
@@ -1541,7 +1605,7 @@ Panel {
               id: countText
               anchors.centerIn: parent
               text: Commons.I18n.formatNumber(root.connectedCount)
-              color: Commons.Color.accent
+              color: root.accentTint
               font.bold: true
             }
           }
@@ -1603,7 +1667,7 @@ Panel {
               PanelText {
                 id: deviceIcon
                 text: "\u{f011c}"
-                color: Commons.Color.accent
+                color: root.accentTint
                 font.pixelSize: root.fontBody
                 anchors.verticalCenter: parent.verticalCenter
               }
@@ -1641,10 +1705,10 @@ Panel {
         width: parent.width
         height: settingsHeader.implicitHeight
         PanelSectionHeader {
+          color: root.foreground
           fontSize: root.fontCaption
           id: settingsHeader
           text: strings.t("ui.network.settings")
-          foreground: root.foreground
         }
         PanelText {
           anchors.right: parent.right
@@ -1654,16 +1718,21 @@ Panel {
         }
       }
 
-      Dropdown {
-        opacity: root.settingsOpacity
-        id: upstreamDropdown
-        enabled: root.opened && root.settingsEditable
+      Column {
         width: parent.width
-        label: strings.t("ui.internet.source")
-        value: root.upstream
-        options: root.upstreamOptions
-        foreground: root.foreground
-        onChanged: root.setUpstream(value)
+        spacing: Style.spacing.labelGap
+        FieldLabel { text: strings.t("ui.internet.source") }
+        Dropdown {
+          id: upstreamDropdown
+          enabled: root.opened && root.settingsEditable
+          width: parent.width
+          showLabel: false
+          value: root.upstream
+          options: root.upstreamOptions
+          foreground: root.settingsText
+          accent: root.accentTint
+          onChanged: root.setUpstream(value)
+        }
       }
 
       SettingsRow {
@@ -1671,12 +1740,12 @@ Panel {
         ChoiceGroup {
           Choice {
             text: "2.4 GHz"
-            selected: root.band === "2.4"
+            chosen: root.band === "2.4"
             onClicked: root.setBand("2.4")
           }
           Choice {
             text: "5 GHz"
-            selected: root.band === "5"
+            chosen: root.band === "5"
             onClicked: root.setBand("5")
           }
         }
@@ -1687,12 +1756,12 @@ Panel {
         ChoiceGroup {
           Choice {
             text: strings.t("ui.auto")
-            selected: root.channelMode === "auto"
+            chosen: root.channelMode === "auto"
             onClicked: root.setChannelMode("auto")
           }
           Choice {
             text: strings.t("ui.manual")
-            selected: root.channelMode === "manual"
+            chosen: root.channelMode === "manual"
             onClicked: root.setChannelMode("manual")
           }
         }
@@ -1722,17 +1791,17 @@ Panel {
         ChoiceGroup {
           Choice {
             text: strings.t("ui.off")
-            selected: root.idleShutdown === "off"
+            chosen: root.idleShutdown === "off"
             onClicked: root.setIdleShutdown("off")
           }
           Choice {
             text: strings.t("ui.15.min")
-            selected: root.idleShutdown === "15"
+            chosen: root.idleShutdown === "15"
             onClicked: root.setIdleShutdown("15")
           }
           Choice {
             text: strings.t("ui.30.min")
-            selected: root.idleShutdown === "30"
+            chosen: root.idleShutdown === "30"
             onClicked: root.setIdleShutdown("30")
           }
         }
@@ -1767,19 +1836,19 @@ Panel {
               password: !root.passwordVisible
               placeholderText: "8+ characters"
             }
-            Button {
+            PopupButton {
               fontSize: root.fontBody
               id: showPassword
               anchors.verticalCenter: parent.verticalCenter
               iconText: root.passwordVisible ? "\u{f0209}" : "\u{f0208}"
               tooltipText: root.passwordVisible ? strings.t("ui.hide.key") : strings.t("ui.show.key")
-              foreground: Commons.Color.muted
+              foreground: root.muted
               onClicked: root.passwordVisible = !root.passwordVisible
             }
           }
         }
       }
-      Button {
+      PopupButton {
         visible: root.integrationInstalled && !root.hotspotActive && !root.confirming
         enabled: root.settingsEditable
         fontSize: root.fontCaption
